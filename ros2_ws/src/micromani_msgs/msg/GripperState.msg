@@ -6,6 +6,10 @@ uint8 GRIP_GRASPED = 2
 uint8 GRIP_DROPPED = 3
 uint8 GRIP_NOT_INITIALIZED = 255
 
+uint8 THERMAL_NORMAL = 0
+uint8 THERMAL_DERATED = 1          # 已降力
+uint8 THERMAL_RELEASED = 2         # 已松开并拒收指令，降温后自动恢复
+
 std_msgs/Header header
 string side
 bool online
@@ -20,5 +24,8 @@ uint8 grip_state
 uint8 force_percent            # 当前力设定 20–100
 int16 current_raw
 int16 temperature_c            # 90 ℃ 本体过热报警；驱动在更低阈值先降力
-uint16 error_code
+uint8 thermal_state
+uint16 error_code                  # 夹爪本体错误码
 string error_text
+string fault_text                  # 驱动侧故障/告警（通信、过热处理）
+float32 loop_rate_hz

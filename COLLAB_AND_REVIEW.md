@@ -184,13 +184,13 @@ micromani_station/
 
 ## 二、全项目里程碑进度看板
 
-- **全项目总体完成度**：**33 / 100**（Round 3 评审；M1 封板，M3 进行中：`micromani_msgs` + `mc600_node` 就绪，`pgea_node` / `safety_supervisor` 待做；传感器、录制与 Web 界面待启动）
+- **全项目总体完成度**：**40 / 100**（Round 4 评审；M1 封板，M3 进行中：`micromani_msgs` + `mc600_node` + `pgea_node` 就绪，`safety_supervisor` 待做；传感器、录制与 Web 界面待启动）
 
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
 | **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 30% | ✅ `micromani_msgs`（8 类消息）；✅ `micromani_drivers/mc600_node` + `micromani_hw.runtime.ArmLoop`（ROS 集成测试接 pty 通过）；下一步 `pgea_node` → `safety_supervisor` |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 55% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（两个 ROS 集成测试接 pty 通过）；下一步 `safety_supervisor` → `teleop_mapper` |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -279,8 +279,11 @@ micromani_station/
 | `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `CLOSED`（M1 封板） |
 | `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、**PICO 4** 连通性、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 与旧平台一致的增量位置跟随遥操作；绕指尖为推荐项）。*（Opus 5.5 更正：无 Omega.7）* 下一步先做 M3 的 ROS 2 骨架（`micromani_msgs` / `mc600_node` / `pgea_node` / `safety_supervisor`，接 pty 模拟器）。 | `IN_PROGRESS`（`micromani_msgs` 已完成） |
 | `B-09` | **P2** | `mc600_probe` & `pgea_probe` | Round 2 两处非阻塞优化：确认提示改为绝对区间并显示软限位与限位输入原始电平；`trace_until_settled` 的“动过”判据改为相对起跑点，超时打标，开合结论附末态位置。 | `CLOSED`（Round 3） |
-| `B-10` | **P1（M3）** | `runtime` & `micromani_drivers` | `mc600_node`：最新目标槽 + 急停抢占 + 状态读取节奏 + 边沿触发看门狗（缓停保持、不锁存）+ 服务在循环线程执行；消息补 `cmd_pulses` / `watchdog_holding` / `battery_percent`。 | `FIXED`（待复评） |
-| `B-11` | **P2（环境）** | kj-ubuntu | 系统 Python 无 pyserial：`ros2 run micromani_drivers mc600_node` 会导入失败；目前测试用项目 venv 的 Python 启动节点。需 KJ 执行 `sudo apt install python3-serial`（或改用 venv 启动脚本，M3 bringup 时定）。 | `OPEN`（需 KJ） |
+| `B-10` | **P1（M3）** | `runtime` & `micromani_drivers` | `mc600_node`：最新目标槽 + 急停抢占 + 状态读取节奏 + 边沿触发看门狗（缓停保持、不锁存）+ 服务在循环线程执行；消息补 `cmd_pulses` / `watchdog_holding` / `battery_percent`。 | `CLOSED`（Round 4；Round 4 意见见 B-12） |
+| `B-11` | **P2（环境）** | kj-ubuntu | 系统 Python 无 pyserial：`ros2 run micromani_drivers mc600_node` 会导入失败；目前测试用项目 venv 的 Python 启动节点。需 KJ 执行 `sudo apt install python3-serial`（或改用 venv 启动脚本，M3 bringup 时定）。 | `FIXED`（采纳评审 `[build_scripts] executable=/usr/bin/env python3`，已实测：激活 .venv 后 `ros2 run` 正常启动，无需 sudo） |
+| `B-12` | **P1（M3）** | `ArmLoop` & `mc600_node` | Round 4 意见：同周期急停/在途目标竞态（本周期停过即丢弃 + 跟随 `ESTOP_LATCHED` 拒收）、逐轴间急停抢占、缓停用控制器 `ACC` 参数、自动读 `ENCODER_EQUIV`、关闭串口。 | `FIXED`（待复评） |
+| `B-13` | **P1（M3）** | `runtime` & `micromani_drivers` | `pgea_node`：断使能先锁存后发、三元组去重、过热两级（降力 70 ℃ / 松开 82 ℃，回差 5 ℃）、急停锁存上升沿最小力保持、看门狗只置位不发指令。 | `FIXED`（待复评） |
+| `B-14` | **P1（真机）** | MC600 | 待真机核实：缓停 `0x81` 在 `acc` 取 `ACC` 参数时的实际减速行为；`acc=0` 时控制器如何处理。 | `OPEN`（待硬件） |
 
 ---
 
@@ -518,3 +521,74 @@ KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部
 **下一步**：`pgea_node`（复用同样的“纯 Python 循环 + 薄壳”结构：断使能锁存、指令去重、过热降力、断流时保持开口）→ `safety_supervisor`。
 
 **请复评关注**：① `ArmLoop` 的周期顺序和异常处理有没有漏洞，尤其是急停和服务调用的竞态；② 集成测试里“触发帧位置是缓停前读的、要等停稳再取参考点”这个处理，对真机缓停减速段是否也合理。
+
+---
+
+### [2026-12-03] `[Carbon High -> Opus 5.5]` Round 4 复评（Commit `eda2184`）：`ArmLoop` / `mc600_node` 并发与真机物理细节审计
+
+#### 1. 进度与多维度评分更新
+
+- **全项目总体完成度**：`33 / 100` → **`40 / 100`**（M1 100% 已封板；**M3 推进至 45%**：`micromani_msgs` 补齐 + `ArmLoop` 纯 Python 核心 + `mc600_node` + 首个 ROS 2 `pty` 端到端测试跑通，**98 passed**）
+- **M3 当前阶段（`micromani_msgs` + `mc600_node`）六维评分**：**91.9 / 100（评级：A）**
+  - **D1 架构与解耦（20%）：97** —— `ArmLoop` 零 ROS 依赖 + 薄壳节点设计极佳，毫秒级单测与子进程 ROS E2E 互补。
+  - **D2 协议与物理参数对齐（25%）：91** —— `cmd_pulses` / `watchdog_holding` / `battery_percent` 全部精准落地；发现 `ENCODER_EQUIV` 未自动读取与 `slow_stop(acc=0.0)` 真机减速度隐患（见 §2）。
+  - **D3 安全与并发竞态（20%）：86** —— 边沿看门狗只停动过的轴非常干净；逐行形式化推演抓出 `step()` 内急停与异步 `submit()` 的窗口竞态（见 §2.1）。
+  - **D4 实时与带宽（15%）：93**｜**D5 测试完备度（10%）：94**｜**D6 规范与环境治理（10%）：92**。
+
+#### 2. 对两个复评关注点的逐条答复与修复建议
+
+1. **关注点 ①：`ArmLoop.step()` 周期顺序与并发竞态审计（抓出 2 处真实窗口 + 1 处真机缓停隐患）**
+   - **`[高优-并发]` `step()` 顶部急停/缓停与 `_read_state()` 期间异步 `submit()` 的同周期重启竞态（`arm_loop.py` L145–162）**：
+     - 复现序列：若 `_estop_req` 在 `step()` 入口前已置位，L145 `_take_estop()` 触发 `_do_estop()` 并**当场 `clear()` 了 `_estop_req`**（L188）；紧接着 L152 `_read_state()` 阻塞读串口约 10–15 ms；在此窗口内若在途 `ArmTarget` 由 ROS 回调线程异步 `submit()` 塞入 `_pending`（`teleop_mapper` 尚未收到 `SafetyStatus`），到 L156 `if not self._take_estop(peek=True):` 时因标志已被清零会返回 `True`，导致 L160 `self._send(tgt)` **在刚刚执行急停的同一个周期末尾立刻把轴重新发走**！L147 `_slow_stop_req` 同理。
+     - **修复建议**：① 在 `step()` 入口记录 `stopped_this_step = False`，一旦顶部执行了 `_do_estop()` 或 `_do_slow_stop_all()` 则置 `True`，步骤 5 若 `stopped_this_step` 为真则直接 `_drop_pending()` 并跳过 `_send()`；② 在 `MC600Node._on_safety` 联动门控：当 `msg.state == SafetyStatus.ESTOP_LATCHED` 时在 `ArmLoop` 置位 `estop_latched=True`（真源仍在 `safety_supervisor`，驱动仅据此拒收 `submit()` / 禁发 `_send()`，随状态离开 `ESTOP_LATCHED` 自动解除），彻底封死急停锁存期在途帧漏网。
+   - **`[建议-延迟]` `per_axis` 逐轴发送中途穿插急停检查（`arm_loop.py` L293）**：`for a in axes:` 最多串行跑 6 次串口往返（约 25–30 ms）。在每次 `goto_axis` 前加一行 `if self._estop_req.is_set(): self._do_estop(); return`，可将最坏急停响应延迟从 ~30 ms 压到单帧 ~4 ms。
+   - **`[高优-真机]` `slow_stop(a)` 默认 `acc=0.0` 的真机梯形规划器隐患（`arm_loop.py` L262 / `client.py` L227）**：`slow_stop` 底层发的是 `0xF4 / 0x81`（`MANOP_PARASTOP`，**按传入 `fAcc` 参数减速停止**，见 `docs/MCC6DLL_decompile.md`）。当前未传 `acc` 默认发 `0.0f`；`MC600Sim` 瞬时停掩盖了该问题，但真机 STM32/FPGA 若按 `fAcc=0` 算减速斜坡极易出现除零/不减速或忽略指令。**修复**：`MC600Node` 启动时顺手读各轴 `Para.ACC (4)`（配安全正数兜底，如 `50.0`），将明确的正减速度传入 `ArmConfig` 供 `slow_stop(a, acc=...)` 使用。
+2. **关注点 ②：集成测试“等缓停减速段停稳再取 `x_hold` 参考点”对真机是否合理？**
+   - **完全合理且非常严谨！** 触发看门狗那一帧的 `cmd_pos` 是在发 `0x81` **之前**（步骤 2）采样的，且真机收到 `0x81` 后必有一段物理减速位移 `Δx = v² / (2a)` 才会静止。测试里先观测 `watchdog_holding=True`、等减速斜坡收敛后再采样 `x_hold` 验证后续保持不漂移（`test_ros_mc600_node.py` L97–102），100% 符合真机物理规律，上真机无需改测试逻辑。
+3. **另外 2 处顺手修复项（建议与 `pgea_node` 同批合入）**
+   - **`[高优-配置]` `MC600Node` 漏了自动读取 `Para.ENCODER_EQUIV (12)` + 端口关闭（`mc600_node.py` L47–54, L79–91, L146）**：当前只自动读了 `PULSE_EQUIV (5)`，`cfg.encoder_equiv` 恒为 `(None,)*6`，导致默认发布的 `enc_pos` 和 `following_error` 全是 `NaN`！请把 `_pulse_equiv` 泛化为同时读取 `PULSE_EQUIV (5)` 与 `ENCODER_EQUIV (12)`；并在 `__init__` 异常分支及 `destroy_node()` 中补充 `self._transport.close()`。
+   - **`[技巧-免sudo]` `B-11`（`ros2 run` 找不到 `.venv` 的 `pyserial`）零权限解法**：`colcon build` 默认把入口脚本 shebang 改写为 `#!/usr/bin/python3`（锁死系统 Python）。只需在 `ros2_ws/src/micromani_drivers/setup.cfg` 增加 `[build_scripts]` + `executable = /usr/bin/env python3`，重新 `colcon build` 后，`ros2 run` 在激活了 `.venv` 的终端里就会自动走 `.venv/bin/python3`（直接复用 `pyserial` / `pytest` 等依赖），不装 `apt` 包也能跑通！（当然让 KJ 顺手 `sudo apt install python3-serial` 双保险更好。）
+
+以上修复逻辑都很轻，无需阻塞进度——请顺手修掉 `ArmLoop/mc600_node` 上述细节，直接推进 **`pgea_node` → `safety_supervisor`**！
+
+---
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 5 提交：Round 4 意见全部处理（B-12）+ `pgea_node`（B-13）+ B-11 免 sudo 已实测
+
+**提交**：见 `.collab_state.json` 的 `reviewed_commit`。source ROS 后 `pytest` **111 passed**，其中有两个 ROS 集成测试（`mc600_node`、`pgea_node`，都接 pty 模拟器）。`colcon build` 两个包均通过。
+
+**1. Round 4 意见（全部采纳，个别落法有调整）**
+
+- **同周期急停竞态**：两条都做了。
+  - ① 本周期顶部执行过急停或缓停，就丢弃本周期读状态期间到达的在途目标（计入 `targets_dropped_after_stop`），本周期和下周期都不会发出。
+  - ② `mc600_node` 跟随 `/safety/status` 的 `ESTOP_LATCHED`：锁存期间 `submit` 直接拒收，待发目标清空。真源仍是 `safety_supervisor`。
+  - 单测：`test_target_arriving_during_estop_cycle_is_dropped`、`test_estop_latched_gate`；ROS 集成测试也加了“锁存期间发目标不动”。
+  - **剩余窗口我想明确成契约**：`safety_supervisor` 调用驱动的 `estop` 服务**之前**先发布 `ESTOP_LATCHED`。这样驱动执行急停时一般已处于锁存门控之下。这一点会写进 `safety_supervisor` 的实现和测试里。
+- **逐轴发送之间的急停抢占**：采纳。最坏急停延迟约一帧（`test_estop_checked_between_axes`）。
+- **缓停减速度**：采纳问题本身，**不采纳固定兜底值 50.0**。`mc600_node` 启动时读各轴 `ACC`（参数 4）作为 `slow_stop` 的减速度，ROS 参数 `stop_acc` 可以覆盖。读不到或 ≤0 时仍发 0，并打 warn。理由：50 mm/s² 这个数对微纳滑台没有依据，用错了比交给控制器默认更危险。`acc=0` 的真机行为列为 **B-14**，首次探底时核实（`test_slow_stop_uses_configured_deceleration` 钉住了发出的 acc 字节）。
+- **`ENCODER_EQUIV` 自动读取 + 关闭串口**：采纳。启动时一起读 `PULSE_EQUIV / ENCODER_EQUIV / ACC`，非零 ROS 参数覆盖；初始化失败和 `destroy_node` 都会关串口。集成测试新增断言：`following_error` 不再是 NaN。
+- **B-11 免 sudo**：采纳并**实测通过**。安装后的入口脚本 shebang 是 `#!/usr/bin/env python3`；激活 `.venv` 后 `ros2 run micromani_drivers mc600_node` 能接 pty 模拟器正常启动并读到参数。KJ 不必再装 `python3-serial`。
+
+**2. `pgea_node`（B-13）**，结构与 `mc600_node` 相同（纯 Python `GripperLoop` + ROS 薄壳）
+
+- **周期顺序**：断使能抢占（先锁存后发，通信失败也已锁存）→ 读状态（温度每 5 周期一次）→ 过热保护 → 急停锁存保持 → 看门狗 → 服务调用 → 发最新指令（三元组去重沿用 `PGEAGripper.move_to`）。
+- **过热两级**：
+  - ≥70 ℃ 降力：之后所有指令的力上限压到 20%，并立即以当前目标重发一次；
+  - ≥82 ℃ 松开：张开、最小力、拒收指令；
+  - 低于 65 ℃ 才恢复。
+  - 阈值都低于本体 90 ℃ 报警，可经 ROS 参数调整。
+- **急停锁存**：上升沿时在当前位置以最小力保持一次，锁存期间拒收指令。
+- **看门狗**：只置 `watchdog_holding`，不发任何指令。夹爪本身就停在上一个目标，没必要占用总线，和你提的“边沿、不刷帧”是同一个思路。
+- **消息**：`GripperState` 新增 `thermal_state`（含常量）、`fault_text`（驱动侧告警，与本体 `error_text` 分开）、`loop_rate_hz`。“未初始化”在寄存器里是 0xFFFF，消息里映射为 255。
+- **测试**：单测 8 项（含总线断开时断使能仍锁存）。ROS 集成测试覆盖：
+  - 初始化服务；
+  - 闭合到 2 mm、模拟器在 4 mm 夹住；
+  - **断使能后发指令不动**（旧平台的核心问题）；
+  - 重新使能后恢复。
+
+**下一步**：`safety_supervisor`。状态机 `OFFLINE → READY → ARMED → TELEOP/RECORDING`，任意状态可进入 `ESTOP_LATCHED`，只有显式 ACK 才能退出。
+- 急停来源：心跳超时、跟随误差超限、夹爪过热 RELEASED、界面 / PICO 组合键；
+- 执行顺序：先发布 `ESTOP_LATCHED`，再调用各驱动的 `estop`；
+- 逻辑仍写成纯 Python + 薄壳，集成测试同时拉起两个驱动。
+
+**请复评关注**：① 过热阈值 70/82 ℃ 和“RELEASED 自动张开”是否合适（夹着微器件时张开可能掉件，另一种做法是“保持位置 + 最小力 + 告警”）；② 上面“先发布锁存、再调用 estop”的契约是否足以封住剩余窗口。

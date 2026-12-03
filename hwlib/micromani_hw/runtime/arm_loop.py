@@ -1,13 +1,15 @@
 """单臂驱动主循环（不依赖 ROS）。ROS 节点 mc600_node 只是它的薄壳。
 
 一个周期（step）做的事，按顺序：
-  1. 急停抢占：有急停请求就先对 6 轴逐一急停，丢弃待发目标，本周期不再发任何运动指令。
+  1. 急停抢占：有急停请求就先对 6 轴逐一急停，丢弃待发目标，本周期不再发任何运动指令
+     （包括本周期读状态期间才到达的目标——Round 4 评审指出的同周期重启竞态）。
+     安全状态为 ESTOP_LATCHED 时（set_estop_latched），驱动拒收目标、不发运动指令；锁存真源仍是 safety_supervisor。
   2. 读状态：每周期读 ALL_POS + ALL_ENCODER；RUN_STATE 与 INPUT_LO 每 slow_every 个周期读一次。
   3. 看门狗：遥操作激活时，超过 watchdog_s 没收到新目标 → 对正在运动或自上次停止后下发过目标的轴
      缓停一次并保持（边沿触发：没有需要停的轴就什么都不发，保持期间不重复发）。
      驱动层不锁存急停；锁存只归 safety_supervisor（Round 3 约定）。
   4. 执行排队的一次性调用（服务请求：闭环开关、回零等），同样在急停之后。
-  5. 发目标：目标槽只保留最新一帧（队列深度 1）；发之前再检查一次急停标志。
+  5. 发目标：目标槽只保留最新一帧（队列深度 1）；发之前、以及逐轴发送的每两轴之间都检查急停标志。
      只下发相对上次已发目标确有变化的轴（去重），绝对目标。
 
 串口访问全部发生在调用 step() 的那一个线程里；submit / request_estop 等可在任意线程调用。
@@ -42,6 +44,7 @@ class ArmLoopConfig:
     default_velocity: tuple[float, ...] = (1.0,) * p.NUM_AXES
     encoder_equiv: tuple[float | None, ...] = (None,) * p.NUM_AXES   # 控制器单位 / 编码器计数
     pulse_equiv: tuple[float | None, ...] = (None,) * p.NUM_AXES     # 控制器单位 / 指令脉冲（PULSE_EQUIV 参数）
+    stop_acc: tuple[float | None, ...] = (None,) * p.NUM_AXES        # 缓停减速度（控制器 ACC 参数）；None = 发 0，交给控制器
     slow_every: int = 5
     watchdog_s: float = 0.2
     max_consecutive_errors: int = 3
@@ -83,6 +86,7 @@ class ArmLoop:
         self._estop_req = threading.Event()
         self._slow_stop_req = threading.Event()
         self._teleop_active = False
+        self._estop_latched = False
         self._last_target_t = clock()
         self._holding = False
         self._last_sent: list[float | None] = [None] * p.NUM_AXES
@@ -96,12 +100,16 @@ class ArmLoop:
         self._inputs = 0
         self._calls: list[tuple[Callable[[MC600Client], object], Future]] = []
         self.stats = {"targets_accepted": 0, "targets_stale": 0, "targets_superseded": 0, "axis_commands": 0,
-                      "rejected_by_controller": 0, "estops": 0, "watchdog_trips": 0, "comm_errors": 0}
+                      "rejected_by_controller": 0, "estops": 0, "watchdog_trips": 0, "comm_errors": 0,
+                      "targets_while_latched": 0, "targets_dropped_after_stop": 0}
 
     # ------------------------------------------------------------ 任意线程可调用
     def submit(self, target: Target) -> bool:
         """放入最新目标槽。seq 不大于已接受值的帧丢弃；未发出的旧帧被覆盖。"""
         with self._lock:
+            if self._estop_latched:
+                self.stats["targets_while_latched"] += 1
+                return False
             if target.seq <= self._accepted_seq:
                 self.stats["targets_stale"] += 1
                 return False
@@ -126,6 +134,13 @@ class ArmLoop:
             self._calls.append((fn, fut))
         return fut
 
+    def set_estop_latched(self, latched: bool) -> None:
+        """跟随 safety_supervisor 的 ESTOP_LATCHED：锁存期间拒收目标并清空待发目标。"""
+        with self._lock:
+            self._estop_latched = latched
+            if latched:
+                self._pending = None
+
     def set_teleop_active(self, active: bool) -> None:
         with self._lock:
             if active and not self._teleop_active:
@@ -140,24 +155,30 @@ class ArmLoop:
             self._rate = inst if self._rate == 0.0 else 0.8 * self._rate + 0.2 * inst
         self._prev_step_t = now
 
+        stopped_this_step = False
         if self._take_estop():
             self._do_estop()
+            stopped_this_step = True
         elif self._slow_stop_req.is_set():
             self._slow_stop_req.clear()
             self._drop_pending()
             self._slow_stop_axes(range(p.NUM_AXES))
+            stopped_this_step = True
 
         self._read_state()
         self._watchdog(now)
         self._run_calls()
 
-        if not self._take_estop(peek=True):
+        if self._take_estop(peek=True):
+            self._do_estop()
+        elif stopped_this_step or self._estop_latched:
+            if self._take_pending() is not None:       # 本周期刚停过 / 锁存中：在途目标一律丢弃
+                self.stats["targets_dropped_after_stop"] += 1
+        else:
             tgt = self._take_pending()
             if tgt is not None:
                 self._holding = False
                 self._send(tgt)
-        else:
-            self._do_estop()
 
         self._cycle += 1
         return self._snapshot(now)
@@ -257,7 +278,7 @@ class ArmLoop:
 
     def _slow_stop_axes(self, axes) -> None:
         for a in axes:
-            self._guard(self.c.slow_stop, a)
+            self._guard(self.c.slow_stop, a, float(self.cfg.stop_acc[a] or 0.0))
         self._last_sent = [None] * p.NUM_AXES      # 停下后实际位置未知，下一目标全部重发
 
     def _velocity(self, tgt: Target, axis: int) -> float:
@@ -289,6 +310,9 @@ class ArmLoop:
             self._record(resp, axes, tgt)
             return
         for a in axes:
+            if self._estop_req.is_set():                # 逐轴之间也让急停抢占（最坏延迟约一帧）
+                self._do_estop()
+                return
             resp = self._guard(self.c.move_abs, a, float(tgt.position[a]), self._velocity(tgt, a), check=False)
             self.stats["axis_commands"] += 1
             self._record(resp, [a], tgt)

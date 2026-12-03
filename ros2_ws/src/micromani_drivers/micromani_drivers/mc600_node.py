@@ -3,7 +3,8 @@
 话题 / 服务（side 参数决定前缀，例如 hw_left）：
   发布  /<side>/arm/state            micromani_msgs/ArmState
   订阅  /<side>/arm/target           micromani_msgs/ArmTarget（只执行最新一帧）
-  订阅  /safety/status               micromani_msgs/SafetyStatus（TELEOP / RECORDING 时启用本地看门狗）
+  订阅  /safety/status               micromani_msgs/SafetyStatus（TELEOP / RECORDING 时启用本地看门狗；
+                                     ESTOP_LATCHED 时拒收目标——锁存真源在 safety_supervisor）
   服务  /<side>/arm/estop            std_srvs/Trigger（不排队，下一次串口事务前抢占）
   服务  /<side>/arm/stop             std_srvs/Trigger（6 轴缓停）
   服务  /<side>/arm/set_closed_loop  std_srvs/SetBool（6 轴闭环补偿开关，走 0xFB）
@@ -37,27 +38,38 @@ class MC600Node(Node):
         baud = self.declare_parameter("baud", 115200).value
         codec_name = self.declare_parameter("codec", "auto").value
         self.rate_hz = float(self.declare_parameter("rate_hz", 50.0).value)
-        pulse_override = list(self.declare_parameter("pulse_equiv", [0.0] * p.NUM_AXES).value)
+        overrides = {   # 非零即覆盖控制器参数；0 = 启动时从控制器读
+            p.Para.PULSE_EQUIV: list(self.declare_parameter("pulse_equiv", [0.0] * p.NUM_AXES).value),
+            p.Para.ENCODER_EQUIV: list(self.declare_parameter("encoder_equiv", [0.0] * p.NUM_AXES).value),
+            p.Para.ACC: list(self.declare_parameter("stop_acc", [0.0] * p.NUM_AXES).value),
+        }
         cfg = ArmLoopConfig(
             default_velocity=tuple(self.declare_parameter("default_velocity", [1.0] * p.NUM_AXES).value),
-            encoder_equiv=tuple((e or None) for e in self.declare_parameter("encoder_equiv", [0.0] * p.NUM_AXES).value),
             slow_every=int(self.declare_parameter("slow_every", 5).value),
             watchdog_s=float(self.declare_parameter("watchdog_s", 0.2).value),
             send_mode=self.declare_parameter("send_mode", "per_axis").value,
             group_layout=self.declare_parameter("group_layout", p.GROUP_LAYOUT_DLL84).value,
         )
 
-        transport = SerialTransport(port, baud)
-        if codec_name == "auto":
-            codec = detect_codec(transport)
-            if codec is None:
-                raise RuntimeError(f"{port}: 两种帧格式都没有回包")
-        else:
-            codec = p.M4Codec() if codec_name == "m4" else p.LegacyCodec()
-        client = MC600Client(transport, codec)
-        cfg.pulse_equiv = tuple(self._pulse_equiv(client, pulse_override))
-        self.get_logger().info(f"{self.side}: {port} @ {baud}，帧格式 {codec.name}，{self.rate_hz} Hz，"
-                               f"脉冲当量 {cfg.pulse_equiv}")
+        self._transport = SerialTransport(port, baud)
+        try:
+            if codec_name == "auto":
+                codec = detect_codec(self._transport)
+                if codec is None:
+                    raise RuntimeError(f"{port}: 两种帧格式都没有回包")
+            else:
+                codec = p.M4Codec() if codec_name == "m4" else p.LegacyCodec()
+            client = MC600Client(self._transport, codec)
+            cfg.pulse_equiv = tuple(self._axis_param(client, p.Para.PULSE_EQUIV, overrides))
+            cfg.encoder_equiv = tuple(self._axis_param(client, p.Para.ENCODER_EQUIV, overrides))
+            cfg.stop_acc = tuple(self._axis_param(client, p.Para.ACC, overrides))
+        except Exception:
+            self._transport.close()
+            raise
+        self.get_logger().info(f"{self.side}: {port} @ {baud}，帧格式 {codec.name}，{self.rate_hz} Hz；"
+                               f"脉冲当量 {cfg.pulse_equiv}，编码器当量 {cfg.encoder_equiv}，缓停减速度 {cfg.stop_acc}")
+        if None in cfg.stop_acc:
+            self.get_logger().warn("部分轴未取得 ACC 参数，缓停将发 acc=0（交给控制器处理，真机首次探底时核实）")
         self.loop = ArmLoop(client, cfg)
 
         ns = f"/{self.side}/arm"
@@ -74,18 +86,18 @@ class MC600Node(Node):
                                         name=f"mc600_{self.side}", daemon=True)
         self._thread.start()
 
-    def _pulse_equiv(self, client: MC600Client, override: list[float]) -> list[float | None]:
-        """参数里给了非零值就用参数，否则在启动时（循环线程启动前）从控制器读 PULSE_EQUIV。"""
+    def _axis_param(self, client: MC600Client, para: p.Para, overrides: dict) -> list[float | None]:
+        """参数非零则用参数，否则在循环线程启动前从控制器读；读不到或 ≤0 记为 None。"""
         out: list[float | None] = []
         for a in range(p.NUM_AXES):
-            if override[a]:
-                out.append(float(override[a]))
+            if overrides[para][a]:
+                out.append(float(overrides[para][a]))
                 continue
             try:
-                v = client.read_para(a, p.Para.PULSE_EQUIV)
+                v = client.read_para(a, para)
                 out.append(v if v > 0 else None)
             except Exception as exc:  # noqa: BLE001
-                self.get_logger().warn(f"读取 {p.AXIS_NAMES[a]} 脉冲当量失败：{exc}；cmd_pulses 将为 NaN")
+                self.get_logger().warn(f"读取 {p.AXIS_NAMES[a]} 参数 {para.name} 失败：{exc}")
                 out.append(None)
         return out
 
@@ -99,6 +111,7 @@ class MC600Node(Node):
 
     def _on_safety(self, msg: SafetyStatus) -> None:
         self.loop.set_teleop_active(msg.state in TELEOP_STATES)
+        self.loop.set_estop_latched(msg.state == SafetyStatus.ESTOP_LATCHED)
 
     def _srv_estop(self, _req, resp):
         self.loop.request_estop()
@@ -144,6 +157,7 @@ class MC600Node(Node):
     def destroy_node(self) -> bool:
         self._stop.set()
         self._thread.join(timeout=1.0)
+        self._transport.close()
         return super().destroy_node()
 
 

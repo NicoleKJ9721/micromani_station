@@ -254,3 +254,62 @@ def test_cmd_pulses_from_pulse_equiv():
     snap = loop.step()
     assert snap.cmd_pulses[0] == pytest.approx(5000) and snap.cmd_pulses[1] == pytest.approx(-2500)
     assert math.isnan(snap.cmd_pulses[2])
+
+
+def test_target_arriving_during_estop_cycle_is_dropped():
+    """Round 4 评审竞态：急停在周期开头执行、读状态期间又到一个在途目标 → 本周期不得发出。"""
+    loop, t, _, _ = make()
+    orig = loop.c.read_positions
+    calls = {"n": 0}
+
+    def read_and_submit():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            loop.submit(target(7, 0.4))
+        return orig()
+
+    loop.c.read_positions = read_and_submit
+    loop.request_estop()
+    snap = loop.step()
+    assert manual_frames(t, p.ManualSub.ABS) == []
+    assert snap.stats["targets_dropped_after_stop"] == 1
+    loop.step()
+    assert manual_frames(t, p.ManualSub.ABS) == []                 # 被丢弃，不会下一周期补发
+
+
+def test_estop_latched_gate():
+    loop, t, _, _ = make()
+    loop.submit(target(1, 0.2))
+    loop.set_estop_latched(True)                                   # 待发目标被清空
+    assert not loop.submit(target(2, 0.3))
+    loop.step()
+    assert manual_frames(t, p.ManualSub.ABS) == []
+    loop.set_estop_latched(False)
+    assert loop.submit(target(3, 0.3))
+    loop.step()
+    assert [round(x, 6) for _, a, x in manual_frames(t, p.ManualSub.ABS) if a == 0] == [0.3]
+
+
+def test_estop_checked_between_axes():
+    loop, t, _, _ = make()
+    orig = loop.c.move_abs
+
+    def move_then_estop(*args, **kwargs):
+        out = orig(*args, **kwargs)
+        loop.request_estop()
+        return out
+
+    loop.c.move_abs = move_then_estop
+    loop.submit(Target(seq=1, position=[0.1, 0.1, 0.1, 0, 0, 0], axis_mask=0b111))
+    loop.step()
+    assert len(manual_frames(t, p.ManualSub.ABS)) == 1             # 第二轴之前被急停抢占
+    assert sorted(a for _, a, _ in manual_frames(t, p.ManualSub.ESTOP)) == list(range(6))
+
+
+def test_slow_stop_uses_configured_deceleration():
+    loop, t, _, _ = make(ArmLoopConfig(stop_acc=(5.0, 6.0, None, None, None, None)))
+    loop.request_slow_stop()
+    loop.step()
+    acc = {f[9]: struct.unpack_from("<f", f, 20)[0] for f in t.tx_log
+           if f[4] == p.Cmd.MANUAL and f[5] == p.ManualSub.SLOW_STOP}
+    assert acc[0] == 5.0 and acc[1] == 6.0 and acc[2] == 0.0

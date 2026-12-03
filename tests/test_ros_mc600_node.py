@@ -82,6 +82,7 @@ def test_mc600_node_end_to_end(stack):
     assert states[-1].online and states[-1].side == SIDE
     assert states[-1].loop_rate_hz > 30.0, states[-1].loop_rate_hz
     assert states[-1].cmd_pulses[0] == pytest.approx(states[-1].cmd_pos[0] / 0.0001)   # 模拟器默认当量
+    assert abs(states[-1].following_error[0]) < 1e-3          # 编码器当量已自动读取，不再是 NaN
 
     # 目标跟随
     target_pub.publish(make_target(1, 0.2))
@@ -101,6 +102,15 @@ def test_mc600_node_end_to_end(stack):
     # 新目标解除保持
     target_pub.publish(make_target(3, 0.1))
     assert spin_until(node, lambda: not states[-1].watchdog_holding, 2.0)
+
+    # ESTOP_LATCHED 期间驱动拒收目标（锁存真源在 safety_supervisor）
+    assert spin_until(node, lambda: abs(states[-1].cmd_pos[0] - 0.1) < 1e-4, 3.0)
+    x_now = states[-1].cmd_pos[0]
+    safety_pub.publish(msgs.SafetyStatus(state=msgs.SafetyStatus.ESTOP_LATCHED))
+    spin_until(node, lambda: False, 0.3)
+    target_pub.publish(make_target(4, 0.15))
+    spin_until(node, lambda: False, 0.5)
+    assert abs(states[-1].cmd_pos[0] - x_now) < 1e-4
 
     # 急停服务
     safety_pub.publish(msgs.SafetyStatus(state=msgs.SafetyStatus.READY))
