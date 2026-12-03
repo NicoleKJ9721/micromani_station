@@ -37,10 +37,17 @@ function scale(vals: number[], extra: number[]): [number, number, number] {
   const step = nice((hi - lo) / 4);
   return [Math.floor(lo / step) * step, Math.ceil(hi / step) * step, step];
 }
+/** 小数位数按刻度间距自动加深，避免刻度重复（如 10.1、10.1、10）。 */
+const autoDp = (step: number, min: number) => Math.max(min, Math.min(6, -Math.floor(Math.log10(step) + 1e-9)));
 const ticks = ([lo, hi, step]: [number, number, number]) => {
   const out: number[] = [];
   for (let v = lo; v <= hi + step / 2; v += step) out.push(v);
   return out;
+};
+
+const fmtTick = (v: number, dp: number) => {
+  const s = v.toFixed(dp);
+  return Number(s) === 0 ? "0" : s;
 };
 
 export function Chart({ title, t, window, series, unitL, unitR, dpL = 0, dpR = 2, thrL, thrR, alarm, empty }: Props) {
@@ -95,8 +102,8 @@ export function Chart({ title, t, window, series, unitL, unitR, dpL = 0, dpR = 2
                 {left.map((s) => <path key={s.name} d={path(s.values, yl)} stroke={s.color} className={`ln ${s.dashed ? "ln-dash" : ""}`} vectorEffect="non-scaling-stroke" />)}
                 {right.map((s) => <path key={s.name} d={path(s.values, yr)} stroke={s.color} className="ln ln-dash ln-thin" vectorEffect="non-scaling-stroke" />)}
               </svg>
-              {ticks(sl).map((v) => <span key={`tl${v}`} className="tick l" style={{ top: `${yl(v)}%` }}>{+v.toFixed(dpL)}</span>)}
-              {right.length > 0 && ticks(sr).map((v) => <span key={`tr${v}`} className="tick r" style={{ top: `${yr(v)}%` }}>{+v.toFixed(dpR)}</span>)}
+              {ticks(sl).map((v) => <span key={`tl${v}`} className="tick l" style={{ top: `${yl(v)}%` }}>{fmtTick(v, autoDp(sl[2], dpL))}</span>)}
+              {right.length > 0 && ticks(sr).map((v) => <span key={`tr${v}`} className="tick r" style={{ top: `${yr(v)}%` }}>{fmtTick(v, autoDp(sr[2], dpR))}</span>)}
             </>
           )}
         </div>

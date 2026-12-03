@@ -205,7 +205,7 @@ export function RecordBar({ snap, station, alarms, act, busy }: {
       <div className="rec-kv">
         <span>开始<b className="mono">{ts}</b></span>
         <span>时长<b className="mono">{recording ? mmss : "—"}</b></span>
-        <span>本条力超限<b className={`mono ${alarms ? "t-err" : "t-ok"}`}>{alarms} 次</b></span>
+        <span>{recording ? "本条力超限" : "累计力超限"}<b className={`mono ${alarms ? "t-err" : "t-ok"}`}>{alarms} 次</b></span>
         {!station.recording_available && <span className="muted">录制节点（M4）接入后显示帧数、实测帧率、对齐异常、数据集与已保存条数</span>}
       </div>
       {recording
