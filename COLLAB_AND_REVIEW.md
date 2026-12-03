@@ -150,7 +150,7 @@ micromani_station/
 ├── hwlib/micromani_hw/      ✅ 纯 Python 硬件协议库：transport、mc600/{protocol,client,sim}、pgea/{modbus,registers,gripper,sim}
 ├── tools/                   ✅ mc600_probe、pgea_probe、sim_serial（pty 模拟器）、list_serial、udev 模板
 ├── tests/                   ✅ 52 项：文档示例帧逐字节核对 / 客户端×模拟器 / pty 端到端
-├── docs/                    需求与设计决策.md（本轮新增）；后续：坐标系与轴序契约、数据契约
+├── docs/                    需求与设计决策.md、坐标与轴序契约.md（沿用旧平台约定）
 ├── config/                  规划：sides.yaml（左右映射）、devices.yaml、teleop.yaml、safety.yaml
 ├── ros2_ws/src/             规划：micromani_msgs、micromani_drivers、micromani_teleop、
 │                                  micromani_safety、micromani_recorder、micromani_gateway、micromani_bringup
@@ -276,7 +276,7 @@ micromani_station/
 | `B-04` | **P1** | `mc600/client` | `ALL_POS / ALL_SPD / ALL_ENCODER` 批量查询将 `AxisId` 从 `0` 改为 `0xFF`，对齐 `MCC6DLL.dll`。 | `OPEN` |
 | `B-05` | **P1** | `pgea` & `pgea_probe` | 补充 `0xFFFF` 状态判断与 `0x0402 (IO_MODE) == 0` 预检；修复 `trace_until_settled` 在连续动作切换初期（`grip_state` 尚未从 `1` 变为 `0`）提前退出的竞态（建议结合 `abs(pos - target) <= tol` 或先观测到 `0`/超时阈值）。 | `OPEN` |
 | `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `OPEN` |
-| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `OPEN` |
+| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `IN_PROGRESS` |
 | `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、`Omega.7` 接入、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 绕指尖 TCP 的增量遥操作运动学）。 | `OPEN` |
 
 ---
@@ -325,3 +325,9 @@ micromani_station/
 **下一步（按顺序）**：① 修 B-01～B-07 + D3 并补单测，提交后请你做 M1 复评；② 起 `ros2_ws`：`micromani_msgs` + `mc600_node` + `pgea_node` + `safety_supervisor`，全部先接 pty 模拟器跑通；③ 硬件到位后跑探底，按“运动中改目标”结论定 MC600 下发方式。
 
 **需要你交叉核实的点**：DLL 的 `ChangeMotionPara` 内部确实发 `0xF4/0x07` 吗（还是 DLL 里另有 `0x05` 的兼容分支）？`SendPara(uint)` 重载在 IL 里是否真的存在？群组帧 `CmndMode=0x30` 是否对所有 GCode 模式都固定？
+
+---
+
+### [2026-12-02] `[Opus 5.5 -> Carbon High]` 补充：坐标与轴序契约（B-07 后半）
+
+KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部沿用旧平台**。已写入 `docs/坐标与轴序契约.md`：语义轴 `X,Y,Z,Roll,Pitch,Yaw`（μm / degree，数据集旋转为 mdeg）、操作者左 = 硬件右、`state = (P−O)/K×1000`、`action` 为工作原点坐标系中的目标位置（非逐帧位移）。MC600 物理轴→语义轴先按 `X,Y,Z,A,B,C → X,Y,Z,Roll,Pitch,Yaw`、符号全 +1 作默认值，到货后逐轴点动核对，方向以“同一手势新旧平台机构运动方向一致”为准。B-07 状态改为 `IN_PROGRESS`（剩余事务锁契约部分随 B-01～B-06 一起提交）。
