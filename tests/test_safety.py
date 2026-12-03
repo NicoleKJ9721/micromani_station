@@ -6,7 +6,7 @@ import math
 import pytest
 
 from micromani_hw.runtime.safety import (ArmStatus, GripperStatus, SafetyConfig, SafetySupervisor, State,
-                                         THERMAL_PROTECT)
+                                         THERMAL_PROTECT, XrStatus)
 
 
 class Clock:
@@ -259,3 +259,36 @@ def test_transition_rules():
     assert sup.start_recording().ok and sup.stop_teleop().ok and sup.state == State.ARMED
     assert sup.disarm().ok and sup.state == State.READY
     assert sup.arm().ok and sup.start_teleop().ok and sup.disarm().ok and sup.state == State.READY
+
+
+def test_xr_heartbeat_required_for_teleop_and_latches_only_in_teleop():
+    sup, clk = make(xr_required=True, xr_timeout_s=1.0)
+    step(sup, clk)
+    assert sup.state == State.READY and "PICO 无数据" in sup.active_faults   # READY 不受影响
+    assert sup.arm().ok                                          # ARMED 不需要 PICO
+    r = sup.start_teleop()
+    assert not r.ok and "PICO" in r.message
+    sup.update_xr(XrStatus(clk.t, connected=False))
+    assert not sup.start_teleop().ok
+    sup.update_xr(XrStatus(clk.t, connected=True))
+    assert sup.start_teleop().ok and sup.start_recording().ok
+    step(sup, clk, dt=0.9)                                       # 0.9 s：未超时
+    assert sup.state == State.RECORDING
+    step(sup, clk, dt=0.2)
+    assert sup.state == State.ESTOP_LATCHED and "PICO 数据超时" in sup.last_estop_source
+
+
+def test_xr_loss_in_armed_does_not_latch():
+    sup, clk = make(xr_required=True)
+    step(sup, clk)
+    sup.update_xr(XrStatus(clk.t, True))
+    assert sup.arm().ok
+    step(sup, clk, dt=2.0)
+    assert sup.state == State.ARMED
+
+
+def test_xr_not_required_by_default():
+    sup, clk = make()
+    to_teleop(sup, clk)
+    step(sup, clk, dt=0.3)
+    assert sup.state == State.TELEOP

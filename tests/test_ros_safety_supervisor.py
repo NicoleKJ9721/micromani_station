@@ -59,7 +59,7 @@ def stack():
         "mc600": start_node("mc600_node", f"side:={SIDE}", f"port:={sims[0][1]}", "rate_hz:=50.0", "codec:=m4"),
         "pgea": start_node("pgea_node", f"side:={SIDE}", f"port:={sims[1][1]}", "rate_hz:=30.0"),
         "sup": start_node("safety_supervisor_node", f"arms:=['{SIDE}']", f"grippers:=['{SIDE}']",
-                          "min_latch_dwell_s:=1.0", "rate_hz:=20.0"),
+                          "min_latch_dwell_s:=1.0", "rate_hz:=20.0", "require_xr:=false"),
     }
     rclpy.init()
     node = rclpy.create_node("test_safety_client")

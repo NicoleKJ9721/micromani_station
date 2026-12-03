@@ -3,6 +3,7 @@
 话题 / 服务：
   订阅  /<arm>/arm/state               micromani_msgs/ArmState（arms 参数里的每一侧）
   订阅  /<gripper>/gripper/state       micromani_msgs/GripperState（grippers 参数里的每一侧）
+  订阅  /pico/state                    micromani_msgs/XrState（require_xr=true 时作为 TELEOP / RECORDING 的心跳）
   发布  /safety/status                 micromani_msgs/SafetyStatus（rate_hz 周期发布；状态变化时立即补发）
   服务  /safety/estop                  std_srvs/Trigger（任何状态都锁存）
   服务  /safety/ack                    std_srvs/Trigger（解除锁存，满足条件才成功）
@@ -25,8 +26,8 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
-from micromani_hw.runtime.safety import ArmStatus, GripperStatus, SafetyConfig, SafetySupervisor
-from micromani_msgs.msg import ArmState, GripperState, SafetyStatus
+from micromani_hw.runtime.safety import ArmStatus, GripperStatus, SafetyConfig, SafetySupervisor, XrStatus
+from micromani_msgs.msg import ArmState, GripperState, SafetyStatus, XrState
 
 
 class SafetySupervisorNode(Node):
@@ -43,6 +44,8 @@ class SafetySupervisorNode(Node):
                 "following_error_limit", list(defaults.following_error_limit)).value),
             following_error_ticks=int(self.declare_parameter("following_error_ticks", defaults.following_error_ticks).value),
             min_latch_dwell_s=float(self.declare_parameter("min_latch_dwell_s", defaults.min_latch_dwell_s).value),
+            xr_required=bool(self.declare_parameter("require_xr", True).value),
+            xr_timeout_s=float(self.declare_parameter("xr_timeout_s", defaults.xr_timeout_s).value),
         )
         self.rate_hz = float(self.declare_parameter("rate_hz", 20.0).value)
         self.sup = SafetySupervisor(cfg)
@@ -54,6 +57,8 @@ class SafetySupervisorNode(Node):
         for side in cfg.grippers:
             self.create_subscription(GripperState, f"/{side}/gripper/state",
                                      lambda m, s=side: self._on_gripper(s, m), 10)
+        if cfg.xr_required:
+            self.create_subscription(XrState, "/pico/state", self._on_xr, 10)
         # 驱动急停客户端单独一组（可重入），异步调用，回包只记日志
         self._estop_group = ReentrantCallbackGroup()
         self._estop_clients = {side: self.create_client(Trigger, f"/{side}/arm/estop",
@@ -89,6 +94,11 @@ class SafetySupervisorNode(Node):
         st = GripperStatus(time.monotonic(), m.online, m.thermal_state)
         with self._lock:
             self.sup.update_gripper(side, st)
+
+    def _on_xr(self, m: XrState) -> None:
+        st = XrStatus(time.monotonic(), m.connected)
+        with self._lock:
+            self.sup.update_xr(st)
 
     # ------------------------------------------------------------ 周期与服务
     def _on_timer(self) -> None:
