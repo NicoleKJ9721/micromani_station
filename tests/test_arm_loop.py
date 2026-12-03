@@ -296,14 +296,21 @@ def test_target_arriving_during_estop_cycle_is_dropped():
 
 
 def test_estop_latched_gate():
-    loop, t, _, _ = make()
+    loop, t, _, clock = make()
     loop.submit(target(1, 0.2))
     loop.set_estop_latched(True)                                   # 待发目标被清空
     assert not loop.submit(target(2, 0.3))
     loop.step()
     assert manual_frames(t, p.ManualSub.ABS) == []
+    # 锁存上升沿自发硬急停（话题通道独立于急停服务）；保持锁存不重复发
+    assert sorted(a for _, a, _ in manual_frames(t, p.ManualSub.ESTOP)) == list(range(6))
+    loop.set_estop_latched(True)
+    loop.step()
+    assert len(manual_frames(t, p.ManualSub.ESTOP)) == 6
     loop.set_estop_latched(False)
-    assert loop.submit(target(3, 0.3))
+    assert not loop.submit(target(3, 0.3))                         # 急停闸门仍在
+    clock.t = 0.6
+    assert loop.submit(target(4, 0.3))
     loop.step()
     assert [round(x, 6) for _, a, x in manual_frames(t, p.ManualSub.ABS) if a == 0] == [0.3]
 

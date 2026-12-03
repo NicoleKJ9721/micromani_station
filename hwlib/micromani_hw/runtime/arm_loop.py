@@ -145,11 +145,20 @@ class ArmLoop:
         return fut
 
     def set_estop_latched(self, latched: bool) -> None:
-        """跟随 safety_supervisor 的 ESTOP_LATCHED：锁存期间拒收目标并清空待发目标。"""
+        """跟随 safety_supervisor 的 ESTOP_LATCHED：锁存期间拒收目标并清空待发目标。
+
+        上升沿自己也发一次硬急停（Round 7 评审）：即使监督节点的急停服务调用丢失，
+        /safety/status 话题这一路也能独立让控制器停下。与服务调用重复时只是多发一轮 0x80，无副作用。
+        """
         with self._lock:
+            rising = latched and not self._estop_latched
             self._estop_latched = latched
             if latched:
                 self._pending = None
+            if rising:
+                self._gate_until = max(self._gate_until, self.clock() + self.cfg.estop_gate_s)
+        if rising:
+            self._estop_req.set()
 
     def set_teleop_active(self, active: bool) -> None:
         with self._lock:

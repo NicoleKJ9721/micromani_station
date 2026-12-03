@@ -105,9 +105,16 @@ class PGEANode(Node):
         t0 = time.monotonic()
         while time.monotonic() - t0 < 8.0:
             s = self._last_snap
-            if s is not None and s.stamp > t0 and s.initialized:
-                resp.success, resp.message = True, "初始化完成"
-                return resp
+            if s is not None and s.stamp > t0:
+                if s.initialized:
+                    resp.success, resp.message = True, "初始化完成"
+                    return resp
+                # B-18：这两种情况不会自己好转，提前失败，不等满 8 s。行程标定异常在下发前的 preflight 已拦截；
+                # 夹爪错误码不在这里判（初始化本身可能清掉旧错误，误判比多等几秒更糟）
+                reason = "初始化期间被断使能" if s.disable_latched else ("通信中断" if not s.online else "")
+                if reason:
+                    resp.success, resp.message = False, f"初始化失败：{reason}"
+                    return resp
             time.sleep(0.05)
         resp.success, resp.message = False, "初始化超时（8 s）"
         return resp

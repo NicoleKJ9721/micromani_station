@@ -82,7 +82,8 @@ class SafetySupervisorNode(Node):
     def _on_arm(self, side: str, m: ArmState) -> None:
         st = ArmStatus(time.monotonic(), m.online, list(m.following_error), list(m.axis_running))
         with self._lock:
-            self.sup.update_arm(side, st)
+            eff = self.sup.update_arm(side, st)     # 跟随误差逐帧计数，到阈值当场锁存，不等定时器
+            self._apply(eff, always_publish=False)
 
     def _on_gripper(self, side: str, m: GripperState) -> None:
         st = GripperStatus(time.monotonic(), m.online, m.thermal_state)

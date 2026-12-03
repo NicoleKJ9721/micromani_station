@@ -11,10 +11,13 @@
   · 必需设备心跳超时 / online=false：只在激活态（ARMED / TELEOP / RECORDING）锁存；
     READY 下掉线只平顺退回 OFFLINE，避免日常开关电源刷出锁存。
   · 跟随误差超限：只在激活态判定（碰撞急停后误差会静态保持，若在 READY / ACK 前判定会死锁无法解锁）；
-    连续 following_error_ticks 个心跳超限才算（指令位置与编码器不是同一时刻读的，单帧会有抖动）。
+    连续 following_error_ticks 个状态帧超限才算（指令位置与编码器不是同一时刻读的，单帧会有抖动）。
+    计数在 update_arm 里逐帧推进，到阈值当场返回锁存效果，不等周期 tick（Round 7 评审：20 Hz tick
+    亚采样 50 Hz 状态帧，会把 3 帧去抖拖成 150–200 ms）。
   · 夹爪过热保护（THERMAL_PROTECT）：只在激活态锁存；READY 下只列入 active_faults。
-ACK 条件：锁存已满 min_latch_dwell_s、所有在线的轴都已停稳、没有夹爪处于过热保护。不检查跟随误差
-（否则碰撞后的静态误差会让系统永远解不了锁）；跟随误差改在 arm 时拦截，回到 READY 后先处理再备战。
+ACK 条件：锁存已满 min_latch_dwell_s、所有在线的轴都已停稳、没有（在线的）夹爪处于过热保护。不检查跟随误差
+（否则碰撞后的静态误差会让系统永远解不了锁）；跟随误差改在 arm 时拦截：arm 只看最新一帧，单帧超限即拒绝
+（Round 7 评审：若沿用连续帧计数，ACK 后不足 N 帧就 arm 会被放行，随后立刻再锁存）。
 
 进入 ESTOP_LATCHED 时返回 Effects.estop_arms：节点必须**先发布**锁存状态，再调用这些臂的急停服务。
 夹爪不需要单独调用：驱动在 ESTOP_LATCHED 上升沿自行保护性保持。
@@ -91,12 +94,25 @@ class SafetySupervisor:
         self.last_estop_source = ""
         self.last_estop_time: float | None = None
         self.active_faults: list[str] = []
-        self._fe_count: dict[tuple[str, int], int] = {}
-        self._fe_seen: dict[str, float] = {}     # 每臂最后计入的状态时间戳（只按新帧计数）
+        self._fe_count: dict[tuple[str, int], int] = {}   # (臂, 轴) 连续超限帧数
 
     # ------------------------------------------------------------ 输入
-    def update_arm(self, side: str, status: ArmStatus) -> None:
+    def update_arm(self, side: str, status: ArmStatus) -> Effects:
+        """每收到一帧臂状态调用一次：推进跟随误差计数，激活态下到阈值当场锁存。"""
         self.arms[side] = status
+        if side not in self.cfg.arms:
+            return Effects()
+        for i, (err, lim) in enumerate(zip(status.following_error, self.cfg.following_error_limit)):
+            key = (side, i)
+            if math.isnan(err) or abs(err) <= lim:
+                self._fe_count[key] = 0
+            else:
+                self._fe_count[key] = self._fe_count.get(key, 0) + 1
+        if self.state in ACTIVE:
+            faults = self._motion_faults()
+            if faults:
+                return self._latch("；".join(faults))
+        return Effects()
 
     def update_gripper(self, side: str, status: GripperStatus) -> None:
         self.grippers[side] = status
@@ -106,7 +122,7 @@ class SafetySupervisor:
         now = self.clock()
         device_faults = self._device_faults(now)
         motion_faults = self._motion_faults()
-        thermal = self._thermal_faults()
+        thermal = self._thermal_faults(now)
         self.active_faults = device_faults + motion_faults + thermal
 
         if self.state == State.OFFLINE:
@@ -138,14 +154,14 @@ class SafetySupervisor:
                    for i, r in enumerate(a.axis_running) if r]
         if running:
             return Reply(False, "仍有轴在运动：" + "、".join(running))
-        hot = self._thermal_faults()
+        hot = self._thermal_faults(now)
         if hot:
             return Reply(False, "；".join(hot))
         target = State.OFFLINE if self._device_faults(now) else State.READY
         return Reply(True, f"已确认，进入 {target.name}", self._goto(target))
 
     def arm(self) -> Reply:
-        return self._transition(State.READY, State.ARMED, require_devices=True)
+        return self._transition(State.READY, State.ARMED, require_devices=True, static_fe=True)
 
     def disarm(self) -> Reply:
         if self.state not in ACTIVE:
@@ -167,12 +183,14 @@ class SafetySupervisor:
         return self._transition(State.RECORDING, State.TELEOP)
 
     # ------------------------------------------------------------ 内部
-    def _transition(self, frm: State, to: State, *, require_devices: bool = False) -> Reply:
+    def _transition(self, frm: State, to: State, *, require_devices: bool = False, static_fe: bool = False) -> Reply:
         if self.state != frm:
             return Reply(False, f"当前状态 {self.state.name}，只能从 {frm.name} 进入 {to.name}")
         if require_devices:
-            # 跟随误差也拦在 arm 前：碰撞后的静态误差不会让 ACK 死锁，但也不允许带着它重新备战
-            faults = self._device_faults(self.clock()) + self._motion_faults() + self._thermal_faults()
+            now = self.clock()
+            # arm（静止备战）看最新一帧，单帧超限即拒绝；激活态之间的切换沿用去抖后的判定
+            fe = self._static_fe_faults(now) if static_fe else self._motion_faults()
+            faults = self._device_faults(now) + fe + self._thermal_faults(now)
             if faults:
                 return Reply(False, "设备未就绪：" + "；".join(faults))
         return Reply(True, f"进入 {to.name}", self._goto(to))
@@ -186,7 +204,6 @@ class SafetySupervisor:
         self.state = State.ESTOP_LATCHED
         self.last_estop_source = source
         self.last_estop_time = self.clock()
-        self._fe_count.clear()
         # 对所有必需臂都发急停：离线臂的服务调用只会超时，不会有副作用；宁多勿漏
         return Effects(changed=True, estop_arms=list(self.cfg.arms))
 
@@ -207,24 +224,34 @@ class SafetySupervisor:
         return out
 
     def _motion_faults(self) -> list[str]:
+        """去抖后的跟随误差故障（计数由 update_arm 逐帧推进）。"""
         out = []
         for side in self.cfg.arms:
             st = self.arms.get(side)
             if st is None:
                 continue
-            fresh = self._fe_seen.get(side) != st.stamp
-            self._fe_seen[side] = st.stamp
             for i, (err, lim) in enumerate(zip(st.following_error, self.cfg.following_error_limit)):
-                key = (side, i)
-                if math.isnan(err) or abs(err) <= lim:
-                    self._fe_count[key] = 0
-                    continue
-                if fresh:
-                    self._fe_count[key] = self._fe_count.get(key, 0) + 1
-                if self._fe_count.get(key, 0) >= self.cfg.following_error_ticks:
+                if self._fe_count.get((side, i), 0) >= self.cfg.following_error_ticks:
                     out.append(f"{side} 轴{i} 跟随误差 {err:+.4f} 超限（{lim}）")
         return out
 
-    def _thermal_faults(self) -> list[str]:
-        return [f"{side} 夹爪过热保护" for side in self.cfg.grippers
-                if side in self.grippers and self.grippers[side].thermal_state == THERMAL_PROTECT]
+    def _static_fe_faults(self, now: float) -> list[str]:
+        """最新一帧（新鲜状态）里的跟随误差超限，不去抖。供 arm 使用。"""
+        out = []
+        for side, st in self._fresh_arms(now).items():
+            if side not in self.cfg.arms:
+                continue
+            for i, (err, lim) in enumerate(zip(st.following_error, self.cfg.following_error_limit)):
+                if not math.isnan(err) and abs(err) > lim:
+                    out.append(f"{side} 轴{i} 跟随误差 {err:+.4f} 超限（{lim}）")
+        return out
+
+    def _thermal_faults(self, now: float) -> list[str]:
+        """只看新鲜且在线的夹爪：断电降温后的旧缓存不应让 ACK 永远失败（Round 7 评审）。"""
+        out = []
+        for side in self.cfg.grippers:
+            st = self.grippers.get(side)
+            if (st is not None and st.online and now - st.stamp <= self.cfg.heartbeat_timeout_s
+                    and st.thermal_state == THERMAL_PROTECT):
+                out.append(f"{side} 夹爪过热保护")
+        return out

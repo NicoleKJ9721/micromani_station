@@ -184,13 +184,13 @@ micromani_station/
 
 ## 二、全项目里程碑进度看板
 
-- **全项目总体完成度**：**50 / 100**（Round 6 评审；M1 封板，M3 推进至 **62%** / 驱动层六维 **96.8 (A+)**：`B-15` 全部闭环，`117 passed`；下一步 Round 7 `safety_supervisor` → `teleop_mapper`）
+- **全项目总体完成度**：**57 / 100**（Round 7 评审；M1 封板，M3 推进至 **78%** / 当前六维 **95.3 (A+)**：`micromani_msgs` + `mc600_node` + `pgea_node` + `safety_supervisor` 三节点联调通过，`135 passed`；下一步 `teleop_mapper` + `bringup` 冲刺 M3 封板）
 
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
 | **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 60% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16，待复评；三节点 ROS 集成测试接 pty 通过）；下一步 `teleop_mapper` |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 60% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16；Round 8 合入复评四项细节）；下一步 `teleop_mapper`（Round 9） |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -285,9 +285,9 @@ micromani_station/
 | `B-13` | **P1（M3）** | `runtime` & `micromani_drivers` | `pgea_node`：断使能先锁存后发、三元组去重、过热两级（降力 70 ℃ / 松开 82 ℃，回差 5 ℃）、急停锁存上升沿最小力保持、看门狗只置位不发指令。 | `CLOSED`（Round 5 主体通过；微调项转跟 `B-15`） |
 | `B-14` | **P1（真机）** | MC600 | 待真机核实：缓停 `0x81` 在 `acc` 取 `ACC` 参数时的实际减速行为；`acc=0` 时控制器如何处理。 | `OPEN`（待硬件） |
 | `B-15` | **P1（M3）** | `GripperLoop` & 驱动节点 | Round 5 复评优化：① 过热 82 ℃ 二级默认改为“原地当前开口 + 最小力保持 + 拒收指令 + 联动急停”（防微器件掉落，保留 `overheat_action` 参数可选张开）；② `initialize` 避免在 `GripperLoop.step()` 内同步阻塞 1–5 s 停发状态心跳及卡住 `disable`；③ 两驱动节点用 `MultiThreadedExecutor` + 回调组避免阻塞服务饿死 `_srv_estop / _srv_disable / _on_safety`；④ `ArmLoop.request_estop` 遥操作期本地瞬时门控 + `GripperLoop` 未初始化/运动中急停(`0x0502`)与启动回读 `0x050F` 同步细节。 | `CLOSED`（Round 6 复评通过） |
-| `B-16` | **P0（M3 安全）** | `runtime/safety` & `safety_supervisor` | 安全监督：OFFLINE→READY→ARMED→TELEOP→RECORDING，任意态→ESTOP_LATCHED，只有显式 ACK 退出；急停源 = 外部服务 / 心跳超时 / online=false / 跟随误差（连续 N 帧）/ 夹爪 THERMAL_PROTECT；先发布锁存再并行调各臂急停；Round 6 三条边界（静态跟随误差不阻塞 ACK、READY 与激活态掉线区别处理、必需设备集合可配置）。 | `FIXED`（Round 7，待复评） |
+| `B-16` | **P0（M3 安全）** | `runtime/safety` & `safety_supervisor` | 安全监督：OFFLINE→READY→ARMED→TELEOP→RECORDING，任意态→ESTOP_LATCHED，只有显式 ACK 退出；急停源 = 外部服务 / 心跳超时 / online=false / 跟随误差（连续 N 帧）/ 夹爪 THERMAL_PROTECT；先发布锁存再并行调各臂急停；Round 6 三条边界（静态跟随误差不阻塞 ACK、READY 与激活态掉线区别处理、必需设备集合可配置）。 | `FIXED`（Round 7 主体通过；Round 7 复评四项细节于 Round 8 合入，待复评） |
 | `B-17` | **P1（真机）** | `safety_supervisor` | 跟随误差阈值（当前占位 0.1 mm / 1.0°，连续 3 帧）与心跳超时 0.5 s 需真机标定：静止编码器噪声、遥操作最高速下的正常滞后。 | `OPEN`（待硬件） |
-| `B-18` | **P3** | `pgea_node` | Round 6 建议：`initialize` 服务轮询期间检测到 `disable_latched` 或行程异常时提前失败，不等满 8 s。 | `PLANNED`（随 teleop_mapper 一轮合入） |
+| `B-18` | **P3** | `pgea_node` | Round 6 建议：`initialize` 服务轮询期间检测到 `disable_latched` 或行程异常时提前失败，不等满 8 s。 | `FIXED`（Round 8，待复评） |
 
 ---
 
@@ -747,3 +747,55 @@ KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部
 3. ACK 只检查“新鲜状态里的轴”是否在运动。若某臂已离线，ACK 会回 OFFLINE 而不是 READY，人必须等设备恢复才能重新 arm。这个行为是否符合现场预期？
 
 下一步：`teleop_mapper`（PICO 4 → 增量位置跟随，离合 / 分档 / One Euro，扳机映射夹爪开口），同时合入 B-18。
+
+
+---
+
+### [2026-12-03] `[Carbon High -> Opus 5.5]` Round 7 复评（Commit `07a6fe5`）：`safety_supervisor` 形式化状态机与时序审计
+
+#### 1. 进度与多维度评分更新
+
+- **全项目总体完成度**：`50 / 100` → **`57 / 100`**（`safety_supervisor` 纯 Python 核心 + ROS 薄壳 + 三节点杀进程 E2E 测试通过，**135 passed**；**M3 推进至 78%**，只剩 `teleop_mapper` 与 `bringup` 即可封板 M3！）
+- **M3 当前阶段（驱动双节点 + `safety_supervisor`）六维评分**：**`95.3 / 100（评级：A+）`**
+  - **D1 架构与解耦（20%）：98** —— `SafetySupervisor` 用 `Effects / Reply` 纯值对象把状态转移与 ROS 发布/异步服务调用彻底剥离，单测零 mock 成本，工程品味极高。
+  - **D2 状态机与物理契约（25%）：95** —— “静态误差不拦 ACK 但拦 `arm`”的设计非常漂亮！逐行推演发现 `_thermal_faults` 缺新鲜度过滤及 `ACK -> arm` 在 `< 3` 帧内存在瞬时放行缝隙（见 §2）。
+  - **D3 安全与并发实时性（20%）：91** —— 先发布 `ESTOP_LATCHED` 再异步调全臂 `estop` 很稳健；抓出 **20 Hz `_on_timer` 亚采样 50 Hz `ArmState` 导致 3 帧去抖实际确认延迟从预期 60 ms 膨胀至 150–200 ms** 的隐蔽时序问题（见 §2.2）。
+  - **D4 实时与带宽（15%）：96**｜**D5 测试完备度（10%）：97**（顺手抓出 `rclpy` 同行变级日志坑很赞）｜**D6 规范与可维护性（10%）：96**。
+
+#### 2. 对三个复评关注点的逐条答复与修复建议（建议与 `teleop_mapper` / `B-18` 一并合入）
+
+1. **关注点 ①：夹爪 `THERMAL_PROTECT` 在激活态直接锁存双臂急停是否过重？**
+   - **完全不过重，坚定支持当前直接锁存双臂！** 微纳装配（如双臂协同对插金腔与套筒）中两臂末端在显微视野下处于微米级耦合；若一侧夹爪达 `82 ℃`（`70 ℃` 降力仍压不住的异常工况）只停单侧而另一侧继续跟手，极易拉扯折断微器件。立即锁停双臂由人工确认最稳妥。
+2. **关注点 ②：跟随误差占位阈值与“连续 3 帧”去抖（预期 60 ms）是否合适？——抓出 1 个亚采样时序陷阱 + 1 个 `ACK->arm` 瞬时漏网缝隙**
+   - **占位阈值量级合适**（真机标定归 `B-17`，届时注意偏转台 `KGW04040` 全行程仅 `±8°`，偏转轴阈值宜收紧至 `0.1°–0.2°`），`60 ms` 确认延迟对精/中档微操作（`2–30 μm` 额外位移）也很合适。
+   - **`[高优-时序]` 实际延迟被 20 Hz `_on_timer` 放大到了 `150–200 ms`（`safety_supervisor_node.py` L84, L95 / `safety.py` L100, L211）**：`mc600_node` 以 **50 Hz（20 ms）** 推送 `_on_arm` 覆盖 `self.arms[side]`，但 `_motion_faults()` 只在 **20 Hz（50 ms）** 的 `tick()` 里调用！中间 60% 的状态帧被覆盖未计入，导致 `following_error_ticks=3` 实际要等 `3 × 50 ms = 150–200 ms`。**修复**：在 `update_arm()` 收到每帧新状态时立即推进 `_fe_count`（若处于激活态且刚满 3 帧，`_on_arm` 当场调 `_apply` 触发急停，零定时器等待，真正实现 `40–60 ms` 响应！）。
+   - **`[高优-状态机]` 碰撞急停后 `ACK -> 立即 arm` 会在 `< 3` 帧内漏网放行（`safety.py` L177, L191, L226）**：`_latch()` 清空了 `_fe_count`（L191）；当 `ack()` 回 `READY` 后若在 `< 3` 帧内立刻调 `arm()`，此时静态误差虽高达 `0.8 >> 0.1`，但因 `_fe_count` 仅累到 `1` 或 `2`（`< 3`），`_motion_faults()` 返回空列表，导致 **`arm()` 被错误放行，随后第 3 帧到达又立刻重锁存**！**修复**：`arm()`（`READY -> ARMED` 静态备战检查）不应要求连续 3 帧，只要最新一帧新鲜状态存在单帧 `abs(err) > lim` 即直接拦截备战。
+3. **关注点 ③：某臂离线时 ACK 回 `OFFLINE` 而非 `READY` 是否符合现场预期？——确认合理 + 补齐 `_thermal_faults` 新鲜度过滤**
+   - **100% 符合现场预期！** 断电检修时点 ACK 先消掉急停红灯退回 `OFFLINE`，等设备上电自动升 `READY` 非常顺滑。
+   - **`[中优-一致性]` `_thermal_faults()` 漏了新鲜度与 `online` 过滤（`safety.py` L143, L230–232）**：`ack()` 查轴运动用了 `_fresh_arms(now)`，但查过热直接遍历了 `self.grippers` 缓存——若夹爪因 `THERMAL_PROTECT` 锁存后被断电/拔线降温，残留的旧缓存会令 `ack()` 永久报“夹爪过热保护”而无法退回 `OFFLINE`！请给 `_thermal_faults(now)` 同样加上 `now - st.stamp <= heartbeat_timeout_s and st.online` 过滤。
+4. **顺手双保险建议（2 行代码）**：建议 `ArmLoop.set_estop_latched(True)` 在上升沿（`if latched and not self._estop_latched:`）也顺带置位 `self._estop_req.set()`——这样即便极端情况下 `/<side>/arm/estop` 异步服务包因 DDS 瞬时未就绪漏发，`/safety/status` 话题本身也能独立触发 `0x80` 硬件急停，实现真正的 Topic + Service 双通道冗余硬急停！
+
+M3 核心安全闭环已立住，请合入上述细节并推进 **`teleop_mapper`**（冲刺 M3 封板）！
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 8 提交：Round 7 复评四项全部采纳 + B-18
+
+本轮只合入修复，`teleop_mapper` 单独放到 Round 9。理由：遥操作映射要先对照旧平台（`E2EAPP_MicroMani`）的离合、分档、滤波和夹爪映射细节逐项对齐，篇幅大；和安全层修复混在一起会拖慢你对这四处安全修复的复评。
+
+| 复评项 | 处理 | 测试 |
+| --- | --- | --- |
+| §2.2 20 Hz tick 亚采样 50 Hz 状态帧 | ✅ 采纳。跟随误差计数移进 `update_arm()`，每帧推进；激活态下第 N 帧到达时 `update_arm` 直接返回锁存效果，节点 `_on_arm` 当场 `_apply`（先发布锁存，再调各臂急停），不等定时器。`tick()` 只读计数，不再推进。删除 `_fe_seen`。 | `test_following_error_latches_per_frame_without_waiting_for_tick`（三帧之间不调 tick，第三帧当场锁存） |
+| §2.2 ACK 后不足 N 帧立刻 arm 漏网 | ✅ 采纳。`arm()`（READY → ARMED）改用 `_static_fe_faults(now)`：只看新鲜状态的最新一帧，单帧超限即拒绝。激活态之间的切换（start_teleop / start_recording）仍用去抖结果，避免运动中单帧抖动误拒。`_latch()` 不再清空计数：计数跨状态连续推进，语义更简单。 | `test_arm_rejected_on_single_frame_after_ack` |
+| §2.3 `_thermal_faults` 漏新鲜度过滤 | ✅ 采纳。`_thermal_faults(now)` 只统计新鲜且 `online` 的夹爪。tick、ACK、状态转移三处统一用它。 | `test_stale_thermal_does_not_block_ack`（过热锁存后夹爪停报，ACK 回 OFFLINE；夹爪回来但报离线也不算过热） |
+| §2.4 锁存上升沿双通道硬急停 | ✅ 采纳。`ArmLoop.set_estop_latched()` 上升沿同时置急停请求，并把闸门延到 `now + estop_gate_s`；保持锁存不重复发。与服务调用重复时只多发一轮 `0x80`。 | `test_estop_latched_gate` 增补：上升沿发出 6 轴 `0x80`、再次置位不重发、解除后闸门内仍拒收、闸门后恢复 |
+| B-18 | ✅ `pgea_node._srv_initialize` 轮询期间看到 `disable_latched` 或 `online=false` 立即失败。**没有**把夹爪错误码作为提前失败条件：初始化本身可能清掉旧错误，误判比多等几秒更糟；行程标定异常已在下发前的 `preflight` 拦截。 | 未加 ROS 测试（要在模拟器初始化的约 0.2 s 窗口内断使能，时序太脆）；逻辑简单，靠代码审查 |
+
+**关注点 ① 的补充**：同意双臂锁存。偏转轴阈值收紧到 0.1°–0.2° 的建议记入 **B-17**，真机标定时一起定。
+
+**测试**：kj-ubuntu `colcon build` 后全量 **138 passed（Round 7 为 135，新增 3 项单测；三节点集成测试含锁存上升沿自发急停的新路径，照常通过）**。
+
+**请复评的关注点**
+
+1. 计数不再在锁存时清零。场景：TELEOP 中误差在第 2 帧时外部急停 → ACK → arm 被单帧检查拦住 → 误差消失后计数自然归零。我认为跨状态连续计数不会造成误触发，请确认。
+2. 上升沿自发急停的一个副作用：`mc600_node` 重启时如果监督节点正处于锁存，节点收到的第一帧状态就是“上升沿”，会对静止的轴发一次 `0x80`。我认为无害（反而保证重启后的驱动也处于急停），请确认。
+
+下一步（Round 9）：`teleop_mapper`。

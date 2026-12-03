@@ -24,14 +24,16 @@ def make(arms=("L", "R"), grippers=("L", "R"), **kw):
 
 
 def feed(sup, clk, *, online=True, fe=0.0, running=False, thermal=0, skip=()):
+    effects = []
     for side in sup.cfg.arms:
         if ("arm", side) in skip:
             continue
-        sup.update_arm(side, ArmStatus(clk.t, online, [fe] + [0.0] * 5, [running] + [False] * 5))
+        effects.append(sup.update_arm(side, ArmStatus(clk.t, online, [fe] + [0.0] * 5, [running] + [False] * 5)))
     for side in sup.cfg.grippers:
         if ("grip", side) in skip:
             continue
         sup.update_gripper(side, GripperStatus(clk.t, online, thermal))
+    return effects
 
 
 def step(sup, clk, dt=0.05, **kw):
@@ -126,6 +128,18 @@ def test_following_error_counts_only_new_frames():
     assert sup.state == State.TELEOP
 
 
+def test_following_error_latches_per_frame_without_waiting_for_tick():
+    """Round 7 评审：50 Hz 状态帧不能被 20 Hz tick 亚采样；第 N 帧到达时 update_arm 当场锁存。"""
+    sup, clk = make(arms=("L",), grippers=(), following_error_ticks=3)
+    to_teleop(sup, clk)
+    effs = []
+    for _ in range(3):                                          # 三帧之间不调用 tick
+        clk.t += 0.02
+        effs += feed(sup, clk, fe=0.5)
+    assert sup.state == State.ESTOP_LATCHED
+    assert [e.estop_arms for e in effs] == [[], [], ["L"]]
+
+
 def test_nan_following_error_ignored():
     sup, clk = make(following_error_ticks=1)
     to_teleop(sup, clk)
@@ -144,6 +158,17 @@ def test_static_following_error_does_not_block_ack():
     assert r.ok and sup.state == State.READY
 
 
+def test_arm_rejected_on_single_frame_after_ack():
+    """Round 7 评审：ACK 后不足 N 帧立刻 arm，静态误差不能因去抖计数未满而漏网。"""
+    sup, clk = make(following_error_ticks=3)
+    to_teleop(sup, clk)
+    sup.estop()
+    step(sup, clk, dt=0.6, fe=0.8)                              # 只有一帧超限
+    assert sup.ack().ok and sup.state == State.READY
+    r = sup.arm()
+    assert not r.ok and "轴0 跟随误差" in r.message and sup.state == State.READY
+
+
 def test_thermal_protect_latches_in_active_only_and_blocks_ack():
     sup, clk = make()
     step(sup, clk, thermal=THERMAL_PROTECT)
@@ -158,6 +183,20 @@ def test_thermal_protect_latches_in_active_only_and_blocks_ack():
     assert not r.ok and "过热" in r.message
     step(sup, clk)
     assert sup.ack().ok and sup.state == State.READY
+
+
+def test_stale_thermal_does_not_block_ack():
+    """Round 7 评审：过热锁存后夹爪断电降温，旧缓存不应让 ACK 永远失败。"""
+    sup, clk = make()
+    to_teleop(sup, clk)
+    step(sup, clk, thermal=THERMAL_PROTECT)
+    assert sup.state == State.ESTOP_LATCHED
+    clk.t += 0.6
+    feed(sup, clk, skip={("grip", "L"), ("grip", "R")})        # 臂还在，夹爪不再上报
+    r = sup.ack()
+    assert r.ok and sup.state == State.OFFLINE, r.message
+    step(sup, clk, online=False, skip={("arm", "L"), ("arm", "R")})   # 夹爪回来但报离线：同样不算过热
+    assert "过热" not in "".join(sup.active_faults)
 
 
 def test_external_estop_from_any_state_and_idempotent():
