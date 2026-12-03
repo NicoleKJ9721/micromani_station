@@ -1,0 +1,142 @@
+"""读取并校验 config/sides.yaml，生成各节点的 ROS 参数。
+
+左右映射、轴映射、软限位只在 sides.yaml 定义一次（docs/坐标与轴序契约.md §2）；
+launch 文件和以后的 recorder / gateway 都通过这里取值，不各自硬编码。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+HW_SIDES = ("hw_left", "hw_right")
+OPERATOR_SIDES = ("left", "right")
+AXES = 6
+CONTRACT = "appstation.dual_arm.operator_sides.v2"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class PortConfig:
+    port: str
+    baud: int = 115200
+    codec: str = "auto"
+    slave: int = 1
+
+
+@dataclass
+class ArmConfig:
+    hw_side: str
+    mc600: PortConfig
+    pgea: PortConfig | None
+    axis_map: list[int]
+    axis_sign: list[float]
+    enabled_axes: list[bool]
+    soft_min: list[float]
+    soft_max: list[float]
+
+
+@dataclass
+class StationConfig:
+    operator_to_hw: dict[str, str]
+    arms: dict[str, ArmConfig]
+    nodes: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    # -------------------------------------------------------------- 各节点参数
+    def mc600_params(self, hw: str) -> dict[str, Any]:
+        a = self.arms[hw]
+        return {"side": hw, "port": a.mc600.port, "baud": a.mc600.baud, "codec": a.mc600.codec,
+                **self.nodes.get("mc600_node", {})}
+
+    def pgea_params(self, hw: str) -> dict[str, Any]:
+        a = self.arms[hw]
+        if a.pgea is None:
+            raise ConfigError(f"{hw} 没有配置夹爪")
+        return {"side": hw, "port": a.pgea.port, "baud": a.pgea.baud, "slave": a.pgea.slave,
+                **self.nodes.get("pgea_node", {})}
+
+    def safety_params(self) -> dict[str, Any]:
+        arms = list(self.arms)
+        grippers = [hw for hw, a in self.arms.items() if a.pgea is not None]
+        return {"arms": arms, "grippers": grippers or [""], **self.nodes.get("safety_supervisor", {})}
+
+    def teleop_params(self) -> dict[str, Any]:
+        p: dict[str, Any] = {}
+        for op in OPERATOR_SIDES:
+            hw = self.operator_to_hw.get(op, "")
+            p[f"{op}_hand_arm"] = hw
+            if hw:
+                a = self.arms[hw]
+                p.update({f"{op}_axis_map": a.axis_map, f"{op}_axis_sign": a.axis_sign,
+                          f"{op}_enabled_axes": a.enabled_axes, f"{op}_soft_min": a.soft_min,
+                          f"{op}_soft_max": a.soft_max})
+        p.update(self.nodes.get("teleop_mapper", {}))
+        return p
+
+
+def _vec(raw: dict, key: str, hw: str, cast) -> list:
+    v = raw.get(key)
+    if not isinstance(v, list) or len(v) != AXES:
+        raise ConfigError(f"{hw}.{key} 必须是长度 {AXES} 的列表")
+    try:
+        return [cast(x) for x in v]
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{hw}.{key} 含非法值：{exc}") from exc
+
+
+def _port(raw: Any, where: str) -> PortConfig:
+    if not isinstance(raw, dict) or not raw.get("port"):
+        raise ConfigError(f"{where} 缺少 port")
+    return PortConfig(port=str(raw["port"]), baud=int(raw.get("baud", 115200)), codec=str(raw.get("codec", "auto")),
+                      slave=int(raw.get("slave", 1)))
+
+
+def parse(data: dict) -> StationConfig:
+    if not isinstance(data, dict):
+        raise ConfigError("顶层必须是映射")
+    if data.get("contract") != CONTRACT:
+        raise ConfigError(f"contract 必须是 {CONTRACT}（录制契约不一致会污染数据集）")
+    arms_raw = data.get("arms") or {}
+    if not arms_raw or not set(arms_raw) <= set(HW_SIDES):
+        raise ConfigError(f"arms 只能包含 {HW_SIDES}，且至少一侧")
+    arms: dict[str, ArmConfig] = {}
+    for hw in HW_SIDES:
+        if hw not in arms_raw:
+            continue
+        r = arms_raw[hw] or {}
+        axis_map = _vec(r, "axis_map", hw, int)
+        if sorted(axis_map) != list(range(AXES)):
+            raise ConfigError(f"{hw}.axis_map 必须是 0–5 的排列：{axis_map}")
+        sign = _vec(r, "axis_sign", hw, float)
+        if any(s not in (1.0, -1.0) for s in sign):
+            raise ConfigError(f"{hw}.axis_sign 只能是 ±1：{sign}")
+        lo, hi = _vec(r, "soft_min", hw, float), _vec(r, "soft_max", hw, float)
+        bad = [i for i in range(AXES) if not lo[i] < hi[i]]
+        if bad:
+            raise ConfigError(f"{hw} 软限位 min 必须小于 max（轴 {bad}）")
+        arms[hw] = ArmConfig(hw, _port(r.get("mc600"), f"{hw}.mc600"),
+                             _port(r["pgea"], f"{hw}.pgea") if r.get("pgea") else None,
+                             axis_map, sign, _vec(r, "enabled_axes", hw, bool), lo, hi)
+    op = data.get("operator_to_hw") or {}
+    if not set(op) <= set(OPERATOR_SIDES):
+        raise ConfigError("operator_to_hw 只能有 left / right")
+    used = [hw for hw in op.values() if hw]
+    if len(used) != len(set(used)):
+        raise ConfigError("两只手不能映射到同一只臂")
+    for o, hw in op.items():
+        if hw and hw not in arms:
+            raise ConfigError(f"operator_to_hw.{o} = {hw}，但 arms 里没有这一侧")
+    nodes = data.get("nodes") or {}
+    if not isinstance(nodes, dict):
+        raise ConfigError("nodes 必须是映射")
+    return StationConfig({o: op.get(o, "") or "" for o in OPERATOR_SIDES}, arms, nodes)
+
+
+def load(path: str | Path) -> StationConfig:
+    with open(path, encoding="utf-8") as f:
+        return parse(yaml.safe_load(f))

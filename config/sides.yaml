@@ -1,0 +1,44 @@
+# 新平台唯一的左右 / 轴映射 / 参数配置（docs/坐标与轴序契约.md：左右映射只在这里定义一次）。
+# 硬件未到：除串口路径外全部为占位值，真机标定后更新（B-17、B-20）。
+# 单位：语义轴平移 mm、旋转 deg（与 MC600 控制器单位一致）。
+
+contract: appstation.dual_arm.operator_sides.v2
+
+# 操作者侧 → 硬件侧（操作者左 = 硬件右）
+operator_to_hw:
+  left: hw_right
+  right: hw_left
+
+arms:
+  hw_left:
+    mc600: {port: /dev/micromani/mc600_hw_left, baud: 115200, codec: auto}
+    pgea: {port: /dev/micromani/pgea_hw_left, baud: 115200, slave: 1}
+    axis_map: [0, 1, 2, 3, 4, 5]          # 语义轴 X Y Z Roll Pitch Yaw → MC600 物理轴号（待接线核对）
+    axis_sign: [1, 1, 1, 1, 1, 1]
+    enabled_axes: [true, true, true, true, true, true]
+    soft_min: [-25.0, -37.5, -37.5, -180.0, -70.0, -7.5]
+    soft_max: [25.0, 37.5, 37.5, 180.0, 70.0, 7.5]
+  hw_right:
+    mc600: {port: /dev/micromani/mc600_hw_right, baud: 115200, codec: auto}
+    pgea: {port: /dev/micromani/pgea_hw_right, baud: 115200, slave: 1}
+    axis_map: [0, 1, 2, 3, 4, 5]
+    axis_sign: [1, 1, 1, 1, 1, 1]
+    enabled_axes: [true, true, true, true, true, true]
+    soft_min: [-25.0, -37.5, -37.5, -180.0, -70.0, -7.5]
+    soft_max: [25.0, 37.5, 37.5, 180.0, 70.0, 7.5]
+
+# 各节点的额外参数（原样透传为 ROS 参数；不写则用节点默认值）
+nodes:
+  mc600_node: {rate_hz: 50.0}
+  pgea_node: {rate_hz: 30.0}
+  safety_supervisor:
+    require_xr: true
+    heartbeat_timeout_s: 0.5
+    following_error_limit: [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
+    following_error_ticks: 3
+  teleop_mapper:
+    rate_hz: 50.0
+    translation_gain: [0.5, 0.15, 0.03]
+    rotation_gain: [0.5, 0.2, 0.05]
+    left_frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]     # PICO 世界系 → 硬件右臂语义系（待标定）
+    right_frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]    # PICO 世界系 → 硬件左臂语义系（待标定）

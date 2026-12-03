@@ -163,7 +163,7 @@ micromani_station/
 | --- | --- | --- |
 | M1 硬件协议库与探底 | MC600 / PGEA 协议、客户端、模拟器、探底脚本 | 🔒 封板（`ebcfc95`，Round 2） |
 | M2 传感器接入 | HKVL-36A×2、相机×4（含 4K UVC 显微）、PICO 4 连通性 | 未开始 |
-| M3 ROS 2 节点 | 驱动节点、teleop_mapper、safety_supervisor、bringup | 进行中：消息 / 两个驱动节点 / safety_supervisor / teleop_mapper 已完成（模拟器联调），下一步 bringup（`config/sides.yaml` + launch） |
+| M3 ROS 2 节点 | 驱动节点、teleop_mapper、safety_supervisor、bringup | 模拟器上全部完成（消息、两个驱动节点、safety_supervisor、teleop_mapper、`config/sides.yaml` + 一键 launch）；剩余项均需真机标定 |
 | M4 录制 | 旧契约 LeRobot 30 Hz、旁路文件、回放校验 | 未开始 |
 | M5 Web 界面 | 4 页布局（见 0.6） | 未开始 |
 | M6 策略部署 | 与旧平台 policy API 对齐 | 未排期 |
@@ -190,7 +190,7 @@ micromani_station/
 | --- | --- | --- | ---: | --- |
 | **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 60% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16）；✅ `teleop_mapper` + `TeleopMapper`（B-19，待复评；四节点 ROS 集成测试接 pty 通过）；下一步 bringup |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 60% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16）；✅ `teleop_mapper` + `TeleopMapper`（B-19，待复评）；✅ bringup：`config/sides.yaml` + `station.launch.py`（B-21，待复评）；剩余为真机标定 |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -289,6 +289,7 @@ micromani_station/
 | `B-17` | **P1（真机）** | `safety_supervisor` | 跟随误差阈值（当前占位 0.1 mm / 1.0°，连续 3 帧）与心跳超时 0.5 s 需真机标定：静止编码器噪声、遥操作最高速下的正常滞后。 | `OPEN`（待硬件） |
 | `B-18` | **P3** | `pgea_node` | Round 6 建议：`initialize` 服务轮询期间检测到 `disable_latched` 或行程异常时提前失败，不等满 8 s。 | `CLOSED`（Round 8 复评通过） |
 | `B-19` | **P0（M3 遥操作）** | `runtime/teleop` & `teleop_mapper` & `safety_supervisor` | PICO 4 → 双臂增量位置跟随：握持键离合（滞回）、A/X 循环粗/中/精档、One Euro、死区 + 回差、按住 B/Y 才转、摇杆点动、软限位抗饱和 + 单周期步长限幅、语义轴 → 物理轴映射、扳机 → 夹爪开口（死区 + 限频）；离合期间持续保活；PICO 150 ms 断流清离合、1 s 断流在 TELEOP / RECORDING 锁存。 | `FIXED`（Round 9，待复评） |
+| `B-21` | **P1（M3 bringup）** | `config` & `launch` | `config/sides.yaml` 统一左右 / 轴映射 / 方向 / 软限位 / 串口 / 各节点参数；`micromani_hw.config` 加载与校验；`station.launch.py` 一键起 mc600×N、pgea×N、safety_supervisor、teleop_mapper。 | `FIXED`（Round 10，待复评） |
 | `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 数据通路（M2）。 | `OPEN`（待硬件） |
 
 ---
@@ -868,3 +869,21 @@ Round 8 复评没有要改的代码（两条关注点已确认），B-16 / B-18 
 3. 旧平台的“旋转单帧 > 5° 视为跳变”保护我没有照搬：PICO 下离合 + 门控（tracked、150 ms 超时）已覆盖大多数跳变来源。是否仍建议加一道单周期角度跳变保护？
 
 下一步：bringup（`config/sides.yaml` 统一左右与轴映射、launch 文件一键起四类节点），然后 M2 的 `pico_bridge` 连通性。
+
+### [2026-12-03] `[Opus 5.5]` Round 10 提交：bringup（B-21）——**未等 Round 9 复评**
+
+KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继续推进。Round 9（`f1fc56a`）与本轮（Round 10）一并留待 Carbon 有空时复评；`.collab_state.json` 未改动（仍为 turn=carbon / round 9 / reviewed_commit `f1fc56a`），以免与 Carbon 可能正在进行的写入冲突。
+
+**内容**
+
+- `config/sides.yaml`：新平台唯一的左右与参数来源。操作者左 = 硬件右；每只臂的 MC600 / PGEA 串口（udev 固定名）、语义轴 → 物理轴映射与方向、启用轴、软限位；各节点额外参数（safety 阈值、teleop 增益与坐标旋转矩阵等）。除串口路径外均为占位值（B-17、B-20）。
+- `hwlib/micromani_hw/config.py`：加载 + 校验（契约名必须是 `operator_sides.v2`、轴映射必须是 0–5 的排列、方向只能 ±1、软限位 min < max、两只手不能映射到同一只臂、映射的臂必须存在、串口必填），并生成 mc600 / pgea / safety_supervisor / teleop_mapper 的 ROS 参数。支持单臂 / 无夹爪（safety 的 `grippers` 传 `['']`）。
+- 四个节点（mc600 / pgea / safety_supervisor / teleop_mapper）退出清理期间忽略后续 SIGINT（见测试一节）。
+- `ros2_ws/src/micromani_drivers/launch/station.launch.py`：`ros2 launch micromani_drivers station.launch.py config:=<仓库>/config/sides.yaml [teleop:=false]`。按“配置所在仓库/hwlib”补 PYTHONPATH（venv 里已有 editable 安装，双保险）。`setup.py` 安装 launch 目录；`package.xml` 加 `launch` / `launch_ros` / `python3-yaml`。
+
+**测试**：`tests/test_config.py`（11 项：仓库配置可加载且左右交叉、单臂无夹爪、9 种校验错误）；`tests/test_ros_launch.py`（4 个 pty 模拟器 + 临时 sides.yaml，真正用 `ros2 launch` 起 6 个节点，等到双臂双夹爪状态、teleop 状态都在发且监督节点 READY，SIGINT 退出、输出无 Traceback）。kj-ubuntu 全量 **170 passed**（Round 9 为 158），launch 冒烟单独连跑 3 次均通过（每次约 15.5 s）。
+- launch 冒烟抓到一个真问题：终端 Ctrl-C 会同时发给 launch 和各节点，launch 再转发一次，第二次 SIGINT 打在 `destroy_node()` 里，四个节点都会打出 `KeyboardInterrupt` Traceback（清理可能不完整：串口未关、线程未 join）。已在四个节点的 `main()` 里，进入清理时忽略后续 SIGINT；测试也改为只给 launch 发一次 SIGINT。
+
+**环境**：KJ 已执行 `usermod -aG dialout nkj`（`getent group dialout` 已确认含 nkj）；需注销重登 / 重启后对新进程生效（DC 当前进程仍是 `nkj sudo`），硬件到位前完成即可。
+
+**M3 状态**：模拟器上可做的已全部完成；剩余项（B-14 缓停、B-17 跟随误差阈值、B-20 遥操作标定、各轴映射与方向）都要等硬件。

@@ -1,0 +1,53 @@
+"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、teleop_mapper。
+
+用法（先 source ROS 与 ros2_ws/install，并激活项目 venv）：
+    ros2 launch micromani_drivers station.launch.py config:=/home/nkj/Projects/micromani_station/config/sides.yaml
+可选：teleop:=false（不起遥操作映射，例如只做手动点动 / 探底）。
+
+全部参数来自 config/sides.yaml（左右与轴映射只在那里定义一次）。配置所在仓库的 hwlib 会自动加入
+launch 进程与各节点的 PYTHONPATH，不要求把 micromani_hw 装进 venv。
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _setup(context, *_args, **_kwargs):
+    cfg_path = Path(LaunchConfiguration("config").perform(context) or os.environ.get("MICROMANI_CONFIG", "")).expanduser()
+    if not cfg_path.is_file():
+        raise RuntimeError(f"找不到配置文件：{cfg_path}（用 config:=<仓库>/config/sides.yaml 或环境变量 MICROMANI_CONFIG）")
+    hwlib = cfg_path.resolve().parent.parent / "hwlib"
+    if str(hwlib) not in sys.path:
+        sys.path.insert(0, str(hwlib))
+    from micromani_hw.config import load      # noqa: PLC0415  （依赖上面的 sys.path）
+
+    cfg = load(cfg_path)
+    env = {"PYTHONPATH": os.pathsep.join(p for p in (str(hwlib), os.environ.get("PYTHONPATH", "")) if p)}
+    actions = []
+    for hw, arm in cfg.arms.items():
+        actions.append(Node(package="micromani_drivers", executable="mc600_node", name=f"mc600_{hw}",
+                            parameters=[cfg.mc600_params(hw)], additional_env=env, output="screen"))
+        if arm.pgea is not None:
+            actions.append(Node(package="micromani_drivers", executable="pgea_node", name=f"pgea_{hw}",
+                                parameters=[cfg.pgea_params(hw)], additional_env=env, output="screen"))
+    actions.append(Node(package="micromani_drivers", executable="safety_supervisor", name="safety_supervisor",
+                        parameters=[cfg.safety_params()], additional_env=env, output="screen"))
+    if LaunchConfiguration("teleop").perform(context).lower() in ("1", "true", "yes"):
+        actions.append(Node(package="micromani_drivers", executable="teleop_mapper", name="teleop_mapper",
+                            parameters=[cfg.teleop_params()], additional_env=env, output="screen"))
+    return actions
+
+
+def generate_launch_description() -> LaunchDescription:
+    return LaunchDescription([
+        DeclareLaunchArgument("config", default_value="", description="config/sides.yaml 的路径"),
+        DeclareLaunchArgument("teleop", default_value="true", description="是否启动 teleop_mapper"),
+        OpaqueFunction(function=_setup),
+    ])

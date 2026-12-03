@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import math
+import signal
 import threading
 import time
 
@@ -173,6 +174,7 @@ def main(args=None) -> None:
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)     # 清理期间不再被第二次 Ctrl-C 打断（launch 会转发一次）
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
