@@ -15,10 +15,11 @@ setup(
     zip_safe=True,
     maintainer="KJ",
     maintainer_email="kj@example.invalid",
-    description="MC600 / PGEA 驱动、安全监督与遥操作映射节点（薄壳，逻辑在 micromani_hw.runtime）",
+    description="MC600 / PGEA 驱动、安全监督、遥操作映射与 PICO 桥接节点（薄壳，逻辑在 micromani_hw.runtime）",
     license="Proprietary",
     entry_points={"console_scripts": ["mc600_node = micromani_drivers.mc600_node:main",
                                      "pgea_node = micromani_drivers.pgea_node:main",
                                      "safety_supervisor = micromani_drivers.safety_supervisor_node:main",
-                                     "teleop_mapper = micromani_drivers.teleop_mapper_node:main"]},
+                                     "teleop_mapper = micromani_drivers.teleop_mapper_node:main",
+                                     "pico_bridge = micromani_drivers.pico_bridge_node:main"]},
 )

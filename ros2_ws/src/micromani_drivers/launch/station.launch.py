@@ -1,8 +1,8 @@
-"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、teleop_mapper。
+"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、pico_bridge、teleop_mapper。
 
 用法（先 source ROS 与 ros2_ws/install，并激活项目 venv）：
     ros2 launch micromani_drivers station.launch.py config:=/home/nkj/Projects/micromani_station/config/sides.yaml
-可选：teleop:=false（不起遥操作映射，例如只做手动点动 / 探底）。
+可选：teleop:=false（不起 pico_bridge 与 teleop_mapper，例如只做手动点动 / 探底）。
 
 全部参数来自 config/sides.yaml（左右与轴映射只在那里定义一次）。配置所在仓库的 hwlib 会自动加入
 launch 进程与各节点的 PYTHONPATH，不要求把 micromani_hw 装进 venv。
@@ -40,6 +40,8 @@ def _setup(context, *_args, **_kwargs):
     actions.append(Node(package="micromani_drivers", executable="safety_supervisor", name="safety_supervisor",
                         parameters=[cfg.safety_params()], additional_env=env, output="screen"))
     if LaunchConfiguration("teleop").perform(context).lower() in ("1", "true", "yes"):
+        actions.append(Node(package="micromani_drivers", executable="pico_bridge", name="pico_bridge",
+                            parameters=[cfg.nodes.get("pico_bridge", {})], additional_env=env, output="screen"))
         actions.append(Node(package="micromani_drivers", executable="teleop_mapper", name="teleop_mapper",
                             parameters=[cfg.teleop_params()], additional_env=env, output="screen"))
     return actions
@@ -48,6 +50,6 @@ def _setup(context, *_args, **_kwargs):
 def generate_launch_description() -> LaunchDescription:
     return LaunchDescription([
         DeclareLaunchArgument("config", default_value="", description="config/sides.yaml 的路径"),
-        DeclareLaunchArgument("teleop", default_value="true", description="是否启动 teleop_mapper"),
+        DeclareLaunchArgument("teleop", default_value="true", description="是否启动 pico_bridge 与 teleop_mapper"),
         OpaqueFunction(function=_setup),
     ])

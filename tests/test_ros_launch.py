@@ -1,8 +1,8 @@
 """ROS 2 冒烟：用 station.launch.py + 临时 sides.yaml（端口指向 4 个 pty 模拟器）一键起整套控制层。
 
 需要先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash，否则整文件跳过。
-覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、teleop_mapper；双臂双夹爪状态都在发；
-监督节点自动进入 READY（证明 arms/grippers 必需集合从配置正确传入）；teleop 状态在发；Ctrl-C 干净退出。
+覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、pico_bridge（假 SDK）、teleop_mapper；
+双臂双夹爪状态、PICO 状态、teleop 状态都在发；监督节点自动进入 READY（证明必需集合从配置正确传入）；Ctrl-C 干净退出。
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def test_station_launch_brings_up_everything(tmp_path):
     for hw in ("hw_left", "hw_right"):
         cfg["arms"][hw]["mc600"].update(port=sims[f"mc600_{hw}"][1], codec="m4")
         cfg["arms"][hw]["pgea"]["port"] = sims[f"pgea_{hw}"][1]
-    cfg["nodes"]["safety_supervisor"]["require_xr"] = False
+    cfg["nodes"]["pico_bridge"]["sdk_module"] = "micromani_hw.xr_sim"     # 无头显：假 SDK
     (tmp_path / "config").mkdir()
     (tmp_path / "hwlib").symlink_to(ROOT / "hwlib")               # launch 按“配置所在仓库/hwlib”找代码
     cfg_path = tmp_path / "config" / "sides.yaml"
@@ -63,7 +63,8 @@ def test_station_launch_brings_up_everything(tmp_path):
                               start_new_session=True)
     rclpy.init()
     node = rclpy.create_node("test_launch_client")
-    seen: dict[str, list] = {k: [] for k in ("safety", "teleop", "arm_l", "arm_r", "grip_l", "grip_r")}
+    seen: dict[str, list] = {k: [] for k in ("safety", "teleop", "arm_l", "arm_r", "grip_l", "grip_r", "xr")}
+    node.create_subscription(msgs.XrState, "/pico/state", seen["xr"].append, 10)
     node.create_subscription(msgs.SafetyStatus, "/safety/status", seen["safety"].append, 10)
     node.create_subscription(msgs.TeleopStatus, "/teleop/status", seen["teleop"].append, 10)
     node.create_subscription(msgs.ArmState, "/hw_left/arm/state", seen["arm_l"].append, 10)

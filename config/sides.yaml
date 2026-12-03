@@ -36,6 +36,9 @@ nodes:
     heartbeat_timeout_s: 0.5
     following_error_limit: [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
     following_error_ticks: 3
+  pico_bridge:
+    rate_hz: 120.0
+    sdk_module: xrobotoolkit_sdk          # 无头显演示：micromani_hw.xr_sim
   teleop_mapper:
     rate_hz: 50.0
     translation_gain: [0.5, 0.15, 0.03]
