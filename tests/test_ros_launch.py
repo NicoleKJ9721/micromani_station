@@ -1,14 +1,17 @@
 """ROS 2 冒烟：用 station.launch.py + 临时 sides.yaml（端口指向 4 个 pty 模拟器）一键起整套控制层。
 
 需要先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash，否则整文件跳过。
-覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、pico_bridge（假 SDK）、teleop_mapper；
-双臂双夹爪状态、PICO 状态、teleop 状态都在发；监督节点自动进入 READY（证明必需集合从配置正确传入）；Ctrl-C 干净退出。
+覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、pico_bridge（假 SDK）、teleop_mapper、web_gateway；
+双臂双夹爪状态、PICO 状态、teleop 状态都在发；监督节点自动进入 READY（证明必需集合从配置正确传入）；
+Web 网关：页面、配置、快照、WebSocket、经网关调服务（夹爪初始化、使能 / 失能）并记录事件；Ctrl-C 干净退出。
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -22,6 +25,48 @@ msgs = pytest.importorskip("micromani_msgs.msg")
 pytest.importorskip("micromani_drivers")
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def web_checks(port: int, spin) -> None:
+    import httpx                                           # noqa: PLC0415
+    from websockets.sync.client import connect             # noqa: PLC0415
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 10
+    while True:                                            # 等 uvicorn 起来、快照里四个设备都到齐
+        spin()
+        try:
+            snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
+            if (snap["safety"] and snap["safety"]["state"] == 1 and all(snap["arms"].values())
+                    and all(snap["grippers"].values()) and snap["teleop"] and snap["xr"]):
+                break
+        except httpx.HTTPError:
+            pass
+        assert time.monotonic() < deadline, "web_gateway 未就绪"
+    assert snap["arms"]["hw_left"]["online"] and len(snap["arms"]["hw_left"]["cmd_pos"]) == 6
+    assert snap["xr"]["connected"] and snap["teleop"] is not None and len(snap["teleop"]["blocker"]) == 2
+    assert "<div id=\"root\">" in httpx.get(f"{base}/", timeout=2).text            # 前端页面（web/dist）
+    assert httpx.get(f"{base}/api/config", timeout=2).json()["operator_to_hw"]["left"] == "hw_right"
+    with connect(f"ws://127.0.0.1:{port}/ws", open_timeout=3) as ws:
+        assert json.loads(ws.recv(timeout=3))["safety"]["state"] == 1
+    r = httpx.post(f"{base}/api/gripper/hw_left/initialize", timeout=15).json()
+    assert r["success"], r
+    r = httpx.post(f"{base}/api/safety/arm", timeout=5).json()
+    assert r["success"], r
+    deadline = time.monotonic() + 3
+    while httpx.get(f"{base}/api/snapshot", timeout=1).json()["safety"]["state"] != 2:
+        assert time.monotonic() < deadline, "使能后快照未进入 ARMED"
+        time.sleep(0.05)
+    assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
+    assert httpx.post(f"{base}/api/safety/bogus", timeout=2).status_code == 404
+    time.sleep(0.3)
+    texts = [e["text"] for e in httpx.get(f"{base}/api/snapshot", timeout=1).json()["events"]]
+    assert any("就绪 → 已使能" in x for x in texts) and any("硬件左臂 夹爪初始化" in x for x in texts), texts
 
 
 def start_sim(*args: str) -> tuple[subprocess.Popen, str]:
@@ -53,12 +98,15 @@ def test_station_launch_brings_up_everything(tmp_path):
         cfg["arms"][hw]["pgea"]["port"] = sims[f"pgea_{hw}"][1]
     cfg["nodes"]["pico_bridge"]["sdk_module"] = "micromani_hw.xr_sim"     # 无头显：假 SDK
     (tmp_path / "config").mkdir()
-    (tmp_path / "hwlib").symlink_to(ROOT / "hwlib")               # launch 按“配置所在仓库/hwlib”找代码
+    for d in ("hwlib", "web", ".venv"):                            # launch 按“配置所在仓库”找 hwlib、web/dist、.venv
+        if (ROOT / d).exists():
+            (tmp_path / d).symlink_to(ROOT / d)
+    port = free_port()
     cfg_path = tmp_path / "config" / "sides.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
 
     env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")  # 节点用 venv 的 python
-    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}"],
+    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               start_new_session=True)
     rclpy.init()
@@ -75,6 +123,8 @@ def test_station_launch_brings_up_everything(tmp_path):
     try:
         ok = spin_until(node, lambda: all(seen.values()) and seen["safety"][-1].state == msgs.SafetyStatus.READY, 30.0)
         assert ok, {k: len(v) for k, v in seen.items()}
+        assert launch.poll() is None
+        web_checks(port, lambda: rclpy.spin_once(node, timeout_sec=0.01))
         assert launch.poll() is None
     finally:
         node.destroy_node()

@@ -1,0 +1,200 @@
+"""Web 网关节点（薄壳，HTTP / WebSocket 逻辑在 micromani_hw.web.gateway）。
+
+  订阅  /safety/status、/teleop/status、/pico/state、/<hw>/arm/state、/<hw>/gripper/state
+  调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop（std_srvs/Trigger，白名单见 gateway.py）
+  服务  http://<host>:<port>/        Web 界面（web/dist）
+        ws://<host>:<port>/ws        状态快照（push_hz，默认 10 Hz）
+
+参数：
+  config         config/sides.yaml 路径（必填；左右映射、轴名、软限位都从这里来）
+  static_dir     前端构建产物目录（默认 <config 所在仓库>/web/dist）
+  host / port    默认 0.0.0.0 / 8080（实验室内网访问；无鉴权，不要暴露到公网）
+  push_hz        WebSocket 推送频率（默认 10）
+  recording_available  录制节点（M4）是否已接入，界面据此启用“开始录制”
+"""
+from __future__ import annotations
+
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import rclpy
+import uvicorn
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rosidl_runtime_py.convert import message_to_ordereddict
+from std_srvs.srv import Trigger
+
+from micromani_hw.config import load
+from micromani_hw.web.gateway import (ARM_ACTIONS, GRIPPER_ACTIONS, SAFETY_ACTIONS, EventLog, create_app,
+                                      web_config)
+from micromani_msgs.msg import ArmState, GripperState, SafetyStatus, TeleopStatus, XrState
+
+STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
+              SafetyStatus.TELEOP: "TELEOP", SafetyStatus.RECORDING: "RECORDING",
+              SafetyStatus.ESTOP_LATCHED: "ESTOP_LATCHED"}
+STATE_CN = {0: "设备未就绪", 1: "就绪", 2: "已使能", 3: "遥操作中", 4: "录制中", 5: "急停锁存"}
+HW_CN = {"hw_left": "硬件左臂", "hw_right": "硬件右臂"}
+
+
+def _plain(msg, drop: tuple[str, ...] = ()) -> dict[str, Any]:
+    d = dict(message_to_ordereddict(msg))
+    for k in ("header", *drop):
+        d.pop(k, None)
+    return d
+
+
+def _xr(msg: XrState) -> dict[str, Any]:
+    hand = lambda c: {"tracked": c.tracked, "trigger": c.trigger, "grip": c.grip,  # noqa: E731
+                      "joystick": [float(v) for v in c.joystick], "primary_button": c.primary_button,
+                      "secondary_button": c.secondary_button}
+    return {"connected": msg.connected, "battery_percent": msg.battery_percent,
+            "left": hand(msg.left), "right": hand(msg.right)}
+
+
+class WebGatewayNode(Node):
+    def __init__(self) -> None:
+        super().__init__("web_gateway")
+        cfg_path = Path(self.declare_parameter("config", "").value).expanduser()
+        static = self.declare_parameter("static_dir", "").value
+        self.host = self.declare_parameter("host", "0.0.0.0").value
+        self.port = int(self.declare_parameter("port", 8080).value)
+        push_hz = float(self.declare_parameter("push_hz", 10.0).value)
+        recording = bool(self.declare_parameter("recording_available", False).value)
+        if not cfg_path.is_file():
+            raise RuntimeError(f"web_gateway：找不到配置文件 {cfg_path}（参数 config）")
+        cfg = load(cfg_path)
+        static_dir = Path(static).expanduser() if static else cfg_path.resolve().parent.parent / "web" / "dist"
+        self.hw_sides = list(cfg.arms)
+
+        self._lock = threading.Lock()
+        self._latest: dict[str, tuple[float, Any]] = {}
+        self._prev_state: int | None = None
+        self._prev_faults: set[str] = set()
+        self._prev_online: dict[str, bool] = {}
+        self.events = EventLog()
+
+        latest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.RELIABLE)
+        sub = lambda typ, topic, key: self.create_subscription(  # noqa: E731
+            typ, topic, lambda m, k=key: self._store(k, m), latest)
+        self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
+        sub(TeleopStatus, "/teleop/status", "teleop")
+        sub(XrState, "/pico/state", "xr")
+        for hw in self.hw_sides:
+            sub(ArmState, f"/{hw}/arm/state", f"arm/{hw}")
+            sub(GripperState, f"/{hw}/gripper/state", f"gripper/{hw}")
+
+        # 所有白名单服务的客户端在启动时建好（HTTP 线程里只调用、不创建，避免与执行器并发建实体）
+        group = ReentrantCallbackGroup()
+        names = [f"/safety/{n}" for n in SAFETY_ACTIONS]
+        names += [f"/{hw}/gripper/{n}" for hw in self.hw_sides for n in GRIPPER_ACTIONS]
+        names += [f"/{hw}/arm/{n}" for hw in self.hw_sides for n in ARM_ACTIONS]
+        self._trigger_clients = {n: self.create_client(Trigger, n, callback_group=group) for n in names}
+
+        app = create_app(self, web_config(cfg, recording), self.events, static_dir, push_hz)
+        self._server = uvicorn.Server(uvicorn.Config(app, host=self.host, port=self.port, log_level="warning",
+                                                     lifespan="off"))
+        self._http = threading.Thread(target=self._server.run, name="web_gateway_http", daemon=True)
+        self._http.start()
+        ui = "界面已就绪" if (static_dir / "index.html").is_file() else f"未找到前端 {static_dir}，只提供 /api"
+        self.get_logger().info(f"Web 网关：http://{self.host}:{self.port}/（{ui}）")
+        self.events.add("info", "Web 网关已启动")
+
+    # ------------------------------------------------------------ 订阅
+    def _store(self, key: str, msg) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._latest[key] = (now, msg)
+        if key.startswith(("arm/", "gripper/")):
+            online = bool(msg.online)
+            prev = self._prev_online.get(key)
+            if prev is not None and prev != online:
+                kind, hw = key.split("/")
+                what = f"{HW_CN.get(hw, hw)}{'滑台' if kind == 'arm' else '夹爪'}"
+                self.events.add("info" if online else "warn", f"{what}{'已上线' if online else '离线'}")
+            self._prev_online[key] = online
+
+    def _on_safety(self, msg: SafetyStatus) -> None:
+        self._store("safety", msg)
+        state = int(msg.state)
+        if state != self._prev_state:
+            text = f"安全状态：{STATE_CN.get(self._prev_state, '—')} → {STATE_CN.get(state, state)}"
+            if state == SafetyStatus.ESTOP_LATCHED and msg.last_estop_source:
+                text += f"（来源：{msg.last_estop_source}）"
+            self.events.add("error" if state == SafetyStatus.ESTOP_LATCHED else "info", text)
+            self._prev_state = state
+        faults = set(msg.active_faults)
+        for f in sorted(faults - self._prev_faults):
+            self.events.add("warn", f"故障：{f}")
+        for f in sorted(self._prev_faults - faults):
+            self.events.add("info", f"故障解除：{f}")
+        self._prev_faults = faults
+
+    # ------------------------------------------------------------ Backend（gateway 调用，HTTP 线程）
+    def snapshot(self) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            latest = dict(self._latest)
+
+        def get(key: str, conv):
+            if key not in latest:
+                return None
+            t, msg = latest[key]
+            d = conv(msg)
+            d["age_s"] = round(now - t, 3)
+            return d
+
+        safety = get("safety", lambda m: {**_plain(m, ("last_estop_time",)), "state_name": STATE_NAME.get(m.state, "?")})
+        return {
+            "t": time.time(),
+            "safety": safety,
+            "teleop": get("teleop", _plain),
+            "xr": get("xr", _xr),
+            "arms": {hw: get(f"arm/{hw}", lambda m: _plain(m, ("cmd_pulses", "encoder_raw"))) for hw in self.hw_sides},
+            "grippers": {hw: get(f"gripper/{hw}", _plain) for hw in self.hw_sides},
+            "events": self.events.items(),
+        }
+
+    def call_trigger(self, service: str, timeout_s: float) -> tuple[bool, str]:
+        cli = self._trigger_clients.get(service)
+        if cli is None:
+            return False, f"未开放的服务 {service}"
+        if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
+            return False, f"服务 {service} 不可用（对应节点未启动？）"
+        done = threading.Event()
+        fut = cli.call_async(Trigger.Request())
+        fut.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout_s):
+            cli.remove_pending_request(fut)
+            return False, f"{service} 超时（{timeout_s:.0f} s）"
+        res = fut.result()
+        return bool(res.success), str(res.message)
+
+    def destroy_node(self) -> bool:
+        self._server.should_exit = True
+        self._http.join(timeout=3.0)
+        return super().destroy_node()
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = WebGatewayNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -14,6 +14,8 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
+  <!-- fastapi / uvicorn：项目 .venv（uv pip install fastapi 'uvicorn[standard]'），由 launch 加入 PYTHONPATH -->
 
   <export>
     <build_type>ament_python</build_type>

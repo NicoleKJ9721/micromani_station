@@ -1,11 +1,13 @@
-"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、pico_bridge、teleop_mapper。
+"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、pico_bridge、teleop_mapper、web_gateway。
 
 用法（先 source ROS 与 ros2_ws/install，并激活项目 venv）：
     ros2 launch micromani_drivers station.launch.py config:=/home/nkj/Projects/micromani_station/config/sides.yaml
-可选：teleop:=false（不起 pico_bridge 与 teleop_mapper，例如只做手动点动 / 探底）。
+可选：teleop:=false（不起 pico_bridge 与 teleop_mapper，例如只做手动点动 / 探底）；
+      web:=false（不起 Web 网关）；web_port:=8080。
 
 全部参数来自 config/sides.yaml（左右与轴映射只在那里定义一次）。配置所在仓库的 hwlib 会自动加入
-launch 进程与各节点的 PYTHONPATH，不要求把 micromani_hw 装进 venv。
+launch 进程与各节点的 PYTHONPATH，不要求把 micromani_hw 装进 venv；仓库 .venv 的 site-packages（xrobotoolkit-sdk、
+fastapi、uvicorn）也会加入节点的 PYTHONPATH（ros2 的入口脚本用系统 python3，激活 venv 并不会生效）。
 """
 from __future__ import annotations
 
@@ -29,7 +31,10 @@ def _setup(context, *_args, **_kwargs):
     from micromani_hw.config import load      # noqa: PLC0415  （依赖上面的 sys.path）
 
     cfg = load(cfg_path)
-    env = {"PYTHONPATH": os.pathsep.join(p for p in (str(hwlib), os.environ.get("PYTHONPATH", "")) if p)}
+    repo = cfg_path.resolve().parent.parent
+    venv_site = sorted((repo / ".venv" / "lib").glob(f"python{sys.version_info.major}.{sys.version_info.minor}/site-packages"))
+    paths = [str(hwlib), *map(str, venv_site), os.environ.get("PYTHONPATH", "")]
+    env = {"PYTHONPATH": os.pathsep.join(p for p in paths if p)}
     actions = []
     for hw, arm in cfg.arms.items():
         actions.append(Node(package="micromani_drivers", executable="mc600_node", name=f"mc600_{hw}",
@@ -44,6 +49,11 @@ def _setup(context, *_args, **_kwargs):
                             parameters=[cfg.nodes.get("pico_bridge", {})], additional_env=env, output="screen"))
         actions.append(Node(package="micromani_drivers", executable="teleop_mapper", name="teleop_mapper",
                             parameters=[cfg.teleop_params()], additional_env=env, output="screen"))
+    if LaunchConfiguration("web").perform(context).lower() in ("1", "true", "yes"):
+        web = {"config": str(cfg_path.resolve()), "static_dir": str(repo / "web" / "dist"),
+               "port": int(LaunchConfiguration("web_port").perform(context)), **cfg.nodes.get("web_gateway", {})}
+        actions.append(Node(package="micromani_drivers", executable="web_gateway", name="web_gateway",
+                            parameters=[web], additional_env=env, output="screen"))
     return actions
 
 
@@ -51,5 +61,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription([
         DeclareLaunchArgument("config", default_value="", description="config/sides.yaml 的路径"),
         DeclareLaunchArgument("teleop", default_value="true", description="是否启动 pico_bridge 与 teleop_mapper"),
+        DeclareLaunchArgument("web", default_value="true", description="是否启动 Web 网关"),
+        DeclareLaunchArgument("web_port", default_value="8080", description="Web 界面端口"),
         OpaqueFunction(function=_setup),
     ])

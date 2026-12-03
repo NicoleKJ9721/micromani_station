@@ -192,7 +192,7 @@ micromani_station/
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | 🟡 进行中 | 25% | ✅ PICO 4 通路选定 XRoboToolkit（PICO App → PC-Service → PyPI `xrobotoolkit-sdk`），`pico_bridge` 节点 + `XrBridge` 已用假 SDK 测通（B-22）；待装 PC-Service / SDK / APK 后真机联调。HKVL、相机未开始 |
 | **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 90% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16）；✅ `teleop_mapper` + `TeleopMapper`（B-19，待复评）；✅ bringup：`config/sides.yaml` + `station.launch.py`（B-21）；✅ Round 9 评审三项（B-23 夹爪对位接管、B-24 跟踪跳变松离合、B-25 四元数归一化）；剩余为真机标定 |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
-| **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
+| **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | 🟡 进行中 | 60% | ✅ `web_gateway`（FastAPI + WebSocket，白名单 Trigger 服务）+ React 单页（操作者视角双列、安全状态机按钮、急停 Esc、六轴/夹爪/PICO/事件）（B-26）；✅ `tools/sim_station.py` 无硬件演示。待做：手动点动 / 回零与探底向导（需 mc600_node 增加服务）、参数配置、录制质检（依赖 M4）、显微预览（依赖 M2） |
 
 ---
 
@@ -291,6 +291,7 @@ micromani_station/
 | `B-19` | **P0（M3 遥操作）** | `runtime/teleop` & `teleop_mapper` & `safety_supervisor` | PICO 4 → 双臂增量位置跟随：握持键离合（滞回）、A/X 循环粗/中/精档、One Euro、死区 + 回差、按住 B/Y 才转、摇杆点动、软限位抗饱和 + 单周期步长限幅、语义轴 → 物理轴映射、扳机 → 夹爪开口（死区 + 限频）；离合期间持续保活；PICO 150 ms 断流清离合、1 s 断流在 TELEOP / RECORDING 锁存。 | `CLOSED`（Round 9 评审通过，三项建议另列 B-23～B-25） |
 | `B-21` | **P1（M3 bringup）** | `config` & `launch` | `config/sides.yaml` 统一左右 / 轴映射 / 方向 / 软限位 / 串口 / 各节点参数；`micromani_hw.config` 加载与校验；`station.launch.py` 一键起 mc600×N、pgea×N、safety_supervisor、teleop_mapper。 | `FIXED`（Round 10，待复评） |
 | `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 真机联调（M2）。 | `OPEN`（待硬件） |
+| `B-26` | **P1（M5）** | `web_gateway` & `web/` | Web 界面第一版：网关只调白名单 `std_srvs/Trigger`（/safety/*、/<hw>/gripper/{initialize,enable,disable,clear_error}、/<hw>/arm/stop），不直接发运动指令；10 Hz WebSocket 快照（NaN→null）；事件日志；`TeleopStatus` 增加 `gripper_synced[2]`、`blocker[2]`；launch 默认起网关并把仓库 .venv site-packages 加入节点 PYTHONPATH。 | `FIXED`（Round 13，未复评） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
 | `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
 | `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
@@ -954,3 +955,16 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 测试：新增 5 个单元测试（夹爪不弹开 / 未知开口不接管 + 门控后重新对位 / 平移跳变需重捏 / 旋转跳变 + 非单位四元数 / 未接合跳变无害）；ROS 集成测试先调 `/<hw>/gripper/initialize`（全开 10 mm）再进 TELEOP，验证对位立即成功。全量 **184 passed**；`test_ros_teleop_mapper` 连跑 3 次稳定。
 
 **下一步**：M2 真机联调需要用户装 PC-Service / SDK / APK；在此之前可做的是 M4（LeRobot 30 Hz 采集，旧契约）与 M5（Web 界面）。
+
+### [2026-12-04] `[Opus 5.5]` Round 13 提交：Web 界面第一版（M5，B-26）——未等复评
+
+用户要求先看到 Web 界面（PICO 暂不在手边），M4 顺延。原则：复用旧平台的设计令牌（配色 / 圆角 / 字体），组件全部重写、精简；后端用现成的 FastAPI + uvicorn，不引入 rosbridge。
+
+- **网关 `micromani_hw/web/gateway.py`（纯 FastAPI，与 ROS 无关）+ `web_gateway_node`（rclpy 薄壳）**：`GET /api/config`（来自 sides.yaml）、`GET /api/snapshot`、`WS /ws`（10 Hz）、`POST /api/safety/{name}`、`/api/gripper/{hw}/{name}`、`/api/arm/{hw}/stop`。只开放白名单 Trigger 服务，**网关不直接发运动指令**，所有约束仍由 safety_supervisor / 驱动执行。急停服务超时 1 s，夹爪初始化 12 s，其余 3 s。服务客户端在节点启动时建好，HTTP 线程只调用。快照把 numpy / NaN 转成严格 JSON。事件日志：状态切换、故障出现 / 解除、设备上下线、每次操作结果。
+- **前端 `web/frontend`（React 18 + Vite + TS，构建产物提交到 `web/dist`，运行机器不需要 node）**：顶栏（连接、安全状态、按状态出现的操作、急停 + Esc）、故障横幅、操作者视角双列（遥操作条、六轴语义表 + 软限位条 + 跟随误差着色、夹爪开口 / 温度 / 热保护 / 力 / 电流 + 四个服务按钮 + 对位接管状态）、右栏（PICO、显微占位、事件）。“开始录制”在 M4 前禁用。
+- **消息**：`TeleopStatus` 增加 `bool[2] gripper_synced`、`string[2] blocker`（界面显示不跟随原因）。
+- **launch**：默认起 `web_gateway`（`web:=false` 关闭、`web_port:=`）；仓库 `.venv` 的 site-packages 加入各节点 PYTHONPATH（ros2 入口脚本用系统 python3，激活 venv 不生效；`xrobotoolkit-sdk`、fastapi、uvicorn 都装在 venv）。
+- **工具**：`tools/sim_station.py` 一键起 4 个 pty 模拟器 + 假 PICO + 全部节点 + 网页。
+- **环境**：`xrobotoolkit-sdk 1.1.0` 已装入 venv（接口与 `xr_bridge` 一致）；PC-Service deb、PICO APK 已下载到 `~/Downloads/xrobotoolkit`，`dpkg -i` 需 sudo（待用户）。
+- **测试**：`test_gateway.py`（7，纯 FastAPI：配置、严格 JSON、白名单、事件、WebSocket、静态页）；`test_ros_launch.py` 扩展为整套 launch + 真实 HTTP / WebSocket：页面、快照、经网关调夹爪初始化与使能 / 失能并核对事件，连跑 3 次通过。全量 **191 passed**。
+- 期间修正：节点里用了 `self._clients` 作为字典名，覆盖了 rclpy `Node._clients`（执行器遍历时崩溃）→ 改名 `_trigger_clients`。

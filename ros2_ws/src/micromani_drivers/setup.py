@@ -21,5 +21,6 @@ setup(
                                      "pgea_node = micromani_drivers.pgea_node:main",
                                      "safety_supervisor = micromani_drivers.safety_supervisor_node:main",
                                      "teleop_mapper = micromani_drivers.teleop_mapper_node:main",
-                                     "pico_bridge = micromani_drivers.pico_bridge_node:main"]},
+                                     "pico_bridge = micromani_drivers.pico_bridge_node:main",
+                                     "web_gateway = micromani_drivers.web_gateway_node:main"]},
 )

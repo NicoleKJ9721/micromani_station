@@ -1,0 +1,102 @@
+"""Web 网关（纯 FastAPI 部分，不需要 ROS）：配置、快照严格 JSON、操作白名单、事件记录、WebSocket 推送、静态页面。"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from micromani_hw.config import load  # noqa: E402
+from micromani_hw.web.gateway import EventLog, clean, create_app, web_config  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeBackend:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float]] = []
+        self.reply = (True, "好")
+
+    def snapshot(self):
+        return {"t": 1.0, "safety": {"state": 1, "active_faults": [], "age_s": 0.01},
+                "arms": {"hw_left": {"enc_pos": [math.nan, 1.0, (2.0, math.inf)], "age_s": 0.02}, "hw_right": None},
+                "grippers": {}, "teleop": None, "xr": None, "events": []}
+
+    def call_trigger(self, service, timeout_s):
+        self.calls.append((service, timeout_s))
+        return self.reply
+
+
+@pytest.fixture
+def rig(tmp_path):
+    (tmp_path / "index.html").write_text("<html>界面</html>", encoding="utf-8")
+    backend, events = FakeBackend(), EventLog(maxlen=5)
+    station = web_config(load(ROOT / "config" / "sides.yaml"))
+    return TestClient(create_app(backend, station, events, tmp_path)), backend, events
+
+
+def test_web_config_from_sides_yaml():
+    w = web_config(load(ROOT / "config" / "sides.yaml"))
+    assert w["operator_to_hw"] == {"left": "hw_right", "right": "hw_left"}
+    assert w["axis_names"] == ["X", "Y", "Z", "Roll", "Pitch", "Yaw"] and len(w["axis_units"]) == 6
+    assert w["arms"]["hw_left"]["soft_max"][5] == 7.5 and w["arms"]["hw_left"]["has_gripper"]
+    assert w["following_error_limit"] == [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
+    assert w["recording_available"] is False
+
+
+def test_clean_makes_strict_json():
+    np = pytest.importorskip("numpy")
+    out = clean({"a": [math.nan, (1.0, math.inf)], "b": np.array([1.5, np.nan]), "c": np.bool_(True)})
+    assert out == {"a": [None, [1.0, None]], "b": [1.5, None], "c": True}
+    json.dumps(out, allow_nan=False)
+
+
+def test_config_snapshot_and_static(rig):
+    client, _, _ = rig
+    assert client.get("/api/config").json()["operator_to_hw"]["left"] == "hw_right"
+    snap = client.get("/api/snapshot").json()
+    assert snap["arms"]["hw_left"]["enc_pos"] == [None, 1.0, [2.0, None]] and snap["arms"]["hw_right"] is None
+    r = client.get("/")
+    assert r.status_code == 200 and "界面" in r.text
+
+
+def test_actions_are_whitelisted_and_logged(rig):
+    client, backend, events = rig
+    assert client.post("/api/safety/arm").json() == {"success": True, "message": "好"}
+    assert client.post("/api/gripper/hw_left/initialize").json()["success"]
+    assert client.post("/api/arm/hw_right/stop").json()["success"]
+    assert backend.calls == [("/safety/arm", 3.0), ("/hw_left/gripper/initialize", 12.0), ("/hw_right/arm/stop", 3.0)]
+    for bad in ("/api/safety/shutdown", "/api/gripper/hw_left/move", "/api/gripper/hw_mid/enable", "/api/arm/hw_left/estop2"):
+        assert client.post(bad).status_code == 404
+    assert len(backend.calls) == 3                                    # 白名单外的请求根本不调服务
+    texts = [e["text"] for e in events.items()]
+    assert texts[0] == "使能：好" and texts[1].startswith("硬件左臂 夹爪初始化")
+    backend.reply = (False, "不在 READY")
+    r = client.post("/api/safety/start_teleop").json()
+    assert r == {"success": False, "message": "不在 READY"} and events.items()[-1]["level"] == "warn"
+
+
+def test_estop_has_short_timeout_and_error_level_on_failure(rig):
+    client, backend, events = rig
+    backend.reply = (False, "服务不可用")
+    client.post("/api/safety/estop")
+    assert backend.calls[-1] == ("/safety/estop", 1.0) and events.items()[-1]["level"] == "error"
+
+
+def test_event_log_ring_buffer():
+    ev = EventLog(maxlen=3)
+    for i in range(5):
+        ev.add("info", str(i), t=float(i))
+    assert [e["text"] for e in ev.items()] == ["2", "3", "4"]
+
+
+def test_websocket_pushes_snapshots(rig):
+    client, _, _ = rig
+    with client.websocket_connect("/ws") as ws:
+        a, b = json.loads(ws.receive_text()), json.loads(ws.receive_text())
+    assert a["safety"]["state"] == 1 and b["arms"]["hw_left"]["enc_pos"][0] is None

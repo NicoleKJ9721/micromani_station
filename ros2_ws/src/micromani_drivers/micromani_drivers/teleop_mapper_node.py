@@ -152,6 +152,8 @@ class TeleopMapperNode(Node):
         st.header.stamp = stamp
         st.clutch_engaged = [out.sides[0].clutch, out.sides[1].clutch]
         st.rotation_enabled = [out.sides[0].rotation, out.sides[1].rotation]
+        st.gripper_synced = [out.sides[0].gripper_synced, out.sides[1].gripper_synced]
+        st.blocker = [out.sides[0].blocker, out.sides[1].blocker]
         st.rate_hz = float(len(self._ticks))
         self._status_pub.publish(st)
 

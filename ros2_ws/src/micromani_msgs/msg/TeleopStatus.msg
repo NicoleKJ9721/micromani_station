@@ -9,4 +9,6 @@ std_msgs/Header header
 uint8 gear
 bool[2] clutch_engaged
 bool[2] rotation_enabled
+bool[2] gripper_synced        # 夹爪已对位接管（B-23）
+string[2] blocker             # 当前不跟随的原因（界面显示；空串 = 正在跟随）
 float32 rate_hz
