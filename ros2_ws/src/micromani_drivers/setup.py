@@ -23,5 +23,6 @@ setup(
                                      "teleop_mapper = micromani_drivers.teleop_mapper_node:main",
                                      "pico_bridge = micromani_drivers.pico_bridge_node:main",
                                      "web_gateway = micromani_drivers.web_gateway_node:main",
-                                     "force_sim = micromani_drivers.force_sim_node:main"]},
+                                     "force_sim = micromani_drivers.force_sim_node:main",
+                                     "recorder = micromani_drivers.recorder_node:main"]},
 )

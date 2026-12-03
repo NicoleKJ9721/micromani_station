@@ -3,7 +3,8 @@
 需要先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash，否则整文件跳过。
 覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、pico_bridge（假 SDK）、teleop_mapper、web_gateway；
 双臂双夹爪状态、PICO 状态、teleop 状态都在发；监督节点自动进入 READY（证明必需集合从配置正确传入）；
-Web 网关：页面、配置、快照（含六维力模拟、夹爪指令）、WebSocket、经网关调服务（夹爪初始化、使能 / 失能）并记录事件；Ctrl-C 干净退出。
+Web 网关：页面、配置、快照（含六维力模拟、夹爪指令）、WebSocket、经网关调服务（夹爪初始化、使能 / 失能）并记录事件；
+录制（仓库有 .venv-lerobot 时）：经网关设数据集 → 遥操作 → 录 ~2 s → 停止进入待保存 → 保存，数据集落盘；Ctrl-C 干净退出。
 """
 from __future__ import annotations
 
@@ -75,6 +76,49 @@ def web_checks(port: int, spin) -> None:
     assert any("就绪 → 已使能" in x for x in texts) and any("硬件左臂 夹爪初始化" in x for x in texts), texts
 
 
+def recorder_checks(port: int, ds_root: Path) -> None:
+    import httpx                                           # noqa: PLC0415
+    base = f"http://127.0.0.1:{port}"
+    snap = lambda: httpx.get(f"{base}/api/snapshot", timeout=1).json()            # noqa: E731
+    deadline = time.monotonic() + 10
+    while not snap().get("recorder"):
+        assert time.monotonic() < deadline, "录制节点状态未出现在快照里"
+        time.sleep(0.1)
+    assert httpx.get(f"{base}/api/config", timeout=2).json()["recording_available"] is True
+    r = httpx.post(f"{base}/api/recorder/dataset", json={"name": "smoke", "task": "冒烟测试"}, timeout=200).json()
+    assert r["success"], r
+    assert httpx.post(f"{base}/api/safety/arm", timeout=5).json()["success"]
+    r = httpx.post(f"{base}/api/safety/start_teleop", timeout=5).json()
+    assert r["success"], r
+    r = httpx.post(f"{base}/api/safety/start_recording", timeout=5).json()
+    assert r["success"], r
+    time.sleep(2.0)
+    rec = snap()["recorder"]
+    assert rec["state_name"] == "RECORDING" and rec["frames"] > 30 and 25 < rec["measured_fps"] < 35, rec
+    assert httpx.post(f"{base}/api/safety/stop_recording", timeout=5).json()["success"]
+    deadline = time.monotonic() + 5
+    while (rec := snap()["recorder"])["state_name"] != "PENDING":
+        assert time.monotonic() < deadline, rec
+        time.sleep(0.05)
+    frames = rec["frames"]
+    assert 50 <= frames <= 80, rec
+    r = httpx.post(f"{base}/api/recorder/save", timeout=300).json()
+    assert r["success"] and "episode 000" in r["message"], r
+    deadline = time.monotonic() + 3
+    while (rec := snap()["recorder"])["saved_episodes"] != 1:
+        assert time.monotonic() < deadline, rec
+        time.sleep(0.05)
+    assert rec["state_name"] == "IDLE" and rec["total_frames"] == frames
+    info = json.loads((ds_root / "smoke" / "meta" / "info.json").read_text(encoding="utf-8"))
+    assert info["total_episodes"] == 1 and info["total_frames"] == frames and info["fps"] == 30
+    assert info["features"]["observation.state"]["names"][0] == "left_x_um"
+    assert (ds_root / "smoke" / "encoder_raw" / "episode_000000.parquet").is_file()
+    app = json.loads((ds_root / "smoke" / "meta" / "appstation_info.json").read_text(encoding="utf-8"))
+    assert app["episodeQuality"][0]["frames"] == frames and app["dataContract"]["version"].endswith(".v2")
+    assert httpx.post(f"{base}/api/safety/stop_teleop", timeout=5).json()["success"]
+    assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
+
+
 def start_sim(*args: str) -> tuple[subprocess.Popen, str]:
     proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "sim_serial.py"), *args],
                             stdout=subprocess.PIPE, text=True)
@@ -103,8 +147,11 @@ def test_station_launch_brings_up_everything(tmp_path):
         cfg["arms"][hw]["mc600"].update(port=sims[f"mc600_{hw}"][1], codec="m4")
         cfg["arms"][hw]["pgea"]["port"] = sims[f"pgea_{hw}"][1]
     cfg["nodes"]["pico_bridge"]["sdk_module"] = "micromani_hw.xr_sim"     # 无头显：假 SDK
+    ds_root = tmp_path / "datasets"
+    cfg["nodes"].setdefault("recorder", {})["dataset_root"] = str(ds_root)
+    with_recorder = (ROOT / ".venv-lerobot" / "bin" / "python").exists()
     (tmp_path / "config").mkdir()
-    for d in ("hwlib", "web", ".venv"):                            # launch 按“配置所在仓库”找 hwlib、web/dist、.venv
+    for d in ("hwlib", "web", ".venv", ".venv-lerobot", "tools"):  # launch 按“配置所在仓库”找 hwlib、web/dist、.venv、录制环境
         if (ROOT / d).exists():
             (tmp_path / d).symlink_to(ROOT / d)
     port = free_port()
@@ -132,6 +179,9 @@ def test_station_launch_brings_up_everything(tmp_path):
         assert launch.poll() is None
         web_checks(port, lambda: rclpy.spin_once(node, timeout_sec=0.01))
         assert launch.poll() is None
+        if with_recorder:
+            recorder_checks(port, ds_root)
+            assert launch.poll() is None
     finally:
         node.destroy_node()
         rclpy.shutdown()

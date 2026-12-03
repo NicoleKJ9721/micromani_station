@@ -1,8 +1,10 @@
 """Web 网关节点（薄壳，HTTP / WebSocket 逻辑在 micromani_hw.web.gateway）。
 
   订阅  /safety/status、/teleop/status、/pico/state、/<hw>/arm/state、/<hw>/gripper/state、
-        /<hw>/gripper/command（曲线的指令虚线）、/<hw>/force/wrench（geometry_msgs/WrenchStamped，N / N·m）
-  调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop（std_srvs/Trigger，白名单见 gateway.py）
+        /<hw>/gripper/command（曲线的指令虚线）、/<hw>/force/wrench（geometry_msgs/WrenchStamped，N / N·m）、
+        /recorder/status
+  调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop、/recorder/save_episode|discard_episode（std_srvs/Trigger，白名单见 gateway.py）
+        /recorder/set_dataset（micromani_msgs/SetDataset）
   服务  http://<host>:<port>/        Web 界面（web/dist）
         ws://<host>:<port>/ws        状态快照（push_hz，默认 10 Hz）
 
@@ -32,15 +34,18 @@ from rosidl_runtime_py.convert import message_to_ordereddict
 from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
-from micromani_hw.web.gateway import (ARM_ACTIONS, GRIPPER_ACTIONS, SAFETY_ACTIONS, EventLog, create_app,
-                                      web_config)
-from micromani_msgs.msg import ArmState, GripperCommand, GripperState, SafetyStatus, TeleopStatus, XrState
+from micromani_hw.web.gateway import (ARM_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
+                                      create_app, web_config)
+from micromani_msgs.msg import ArmState, GripperCommand, GripperState, RecorderStatus, SafetyStatus, TeleopStatus, XrState
+from micromani_msgs.srv import SetDataset
 
 STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
               SafetyStatus.TELEOP: "TELEOP", SafetyStatus.RECORDING: "RECORDING",
               SafetyStatus.ESTOP_LATCHED: "ESTOP_LATCHED"}
 STATE_CN = {0: "设备未就绪", 1: "就绪", 2: "已使能", 3: "遥操作中", 4: "录制中", 5: "急停锁存"}
 HW_CN = {"hw_left": "硬件左臂", "hw_right": "硬件右臂"}
+REC_NAME = {RecorderStatus.IDLE: "IDLE", RecorderStatus.RECORDING: "RECORDING", RecorderStatus.PENDING: "PENDING",
+            RecorderStatus.ERROR: "ERROR"}
 
 
 def _plain(msg, drop: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -83,6 +88,7 @@ class WebGatewayNode(Node):
         self._prev_state: int | None = None
         self._prev_faults: set[str] = set()
         self._prev_online: dict[str, bool] = {}
+        self._prev_rec: tuple[int, str] | None = None
         self.events = EventLog()
 
         latest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.RELIABLE)
@@ -91,6 +97,7 @@ class WebGatewayNode(Node):
         self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
         sub(TeleopStatus, "/teleop/status", "teleop")
         sub(XrState, "/pico/state", "xr")
+        self.create_subscription(RecorderStatus, "/recorder/status", self._on_recorder, latest)
         for hw in self.hw_sides:
             sub(ArmState, f"/{hw}/arm/state", f"arm/{hw}")
             sub(GripperState, f"/{hw}/gripper/state", f"gripper/{hw}")
@@ -103,7 +110,9 @@ class WebGatewayNode(Node):
         names = [f"/safety/{n}" for n in SAFETY_ACTIONS]
         names += [f"/{hw}/gripper/{n}" for hw in self.hw_sides for n in GRIPPER_ACTIONS]
         names += [f"/{hw}/arm/{n}" for hw in self.hw_sides for n in ARM_ACTIONS]
+        names += [f"/recorder/{n}" for n in RECORDER_ACTIONS.values()]
         self._trigger_clients = {n: self.create_client(Trigger, n, callback_group=group) for n in names}
+        self._dataset_client = self.create_client(SetDataset, "/recorder/set_dataset", callback_group=group)
 
         app = create_app(self, web_config(cfg, recording), self.events, static_dir, push_hz)
         self._server = uvicorn.Server(uvicorn.Config(app, host=self.host, port=self.port, log_level="warning",
@@ -144,6 +153,14 @@ class WebGatewayNode(Node):
             self.events.add("info", f"故障解除：{f}")
         self._prev_faults = faults
 
+    def _on_recorder(self, msg: RecorderStatus) -> None:
+        self._store("recorder", msg)
+        key = (int(msg.state), msg.message)
+        if self._prev_rec is not None and key[0] != self._prev_rec[0]:
+            level = "error" if msg.state == RecorderStatus.ERROR else ("warn" if msg.state == RecorderStatus.PENDING else "info")
+            self.events.add(level, f"录制：{msg.message}")
+        self._prev_rec = key
+
     # ------------------------------------------------------------ Backend（gateway 调用，HTTP 线程）
     def snapshot(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -168,6 +185,7 @@ class WebGatewayNode(Node):
             "grippers": {hw: get(f"gripper/{hw}", _plain) for hw in self.hw_sides},
             "grip_cmd": {hw: get(f"grip_cmd/{hw}", lambda m: {"opening_mm": m.opening_mm}) for hw in self.hw_sides},
             "force": {hw: get(f"force/{hw}", _wrench) for hw in self.hw_sides},
+            "recorder": get("recorder", lambda m: {**_plain(m), "state_name": REC_NAME.get(m.state, "?")}),
             "events": self.events.items(),
         }
 
@@ -183,6 +201,19 @@ class WebGatewayNode(Node):
         if not done.wait(timeout_s):
             cli.remove_pending_request(fut)
             return False, f"{service} 超时（{timeout_s:.0f} s）"
+        res = fut.result()
+        return bool(res.success), str(res.message)
+
+    def call_set_dataset(self, name: str, task: str, timeout_s: float) -> tuple[bool, str]:
+        cli = self._dataset_client
+        if not cli.wait_for_service(timeout_sec=0.5):
+            return False, "录制节点未启动（/recorder/set_dataset 不可用）"
+        done = threading.Event()
+        fut = cli.call_async(SetDataset.Request(root="", name=name, task=task))
+        fut.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout_s):
+            cli.remove_pending_request(fut)
+            return False, f"打开数据集超时（{timeout_s:.0f} s）"
         res = fut.result()
         return bool(res.success), str(res.message)
 

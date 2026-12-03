@@ -8,12 +8,13 @@ export async function fetchConfig(): Promise<StationConfig> {
 }
 
 /** path 例：safety/estop、gripper/hw_left/initialize、arm/hw_right/stop */
-export async function postAction(path: string): Promise<ActionResult> {
+export async function postAction(path: string, body?: unknown): Promise<ActionResult> {
   try {
-    const r = await fetch(`/api/${path}`, { method: "POST" });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) return { success: false, message: body.detail ?? `HTTP ${r.status}` };
-    return body as ActionResult;
+    const r = await fetch(`/api/${path}`, body === undefined ? { method: "POST" }
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) return { success: false, message: typeof res.detail === "string" ? res.detail : `HTTP ${r.status}` };
+    return res as ActionResult;
   } catch (e) {
     return { success: false, message: `网关不可达：${(e as Error).message}` };
   }

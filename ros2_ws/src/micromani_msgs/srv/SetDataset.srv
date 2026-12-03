@@ -1,0 +1,7 @@
+# 打开 / 新建录制数据集，或只更新任务描述（名称与当前相同时）。/recorder/set_dataset
+string root                    # 空 = 节点参数 dataset_root
+string name                    # 目录名（不能含 / \，不能以 . 开头）
+string task                    # LeRobot task 文本（空 = dual_arm_micro_assembly）
+---
+bool success
+string message

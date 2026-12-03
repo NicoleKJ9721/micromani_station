@@ -4,6 +4,7 @@
 用法（先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash）：
     .venv/bin/python tools/sim_station.py            # 浏览器打开 http://<本机>:8080/
     .venv/bin/python tools/sim_station.py --port 8090 --no-xr
+录制：仓库有 .venv-lerobot 时自动起录制节点；模拟数据写到 ~/micromani_datasets_sim（与真机数据分开）。
 Ctrl-C 一次即全部退出。配置取 config/sides.yaml，只把串口换成模拟器、PICO SDK 换成 micromani_hw.xr_sim。
 """
 from __future__ import annotations
@@ -32,6 +33,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080, help="Web 界面端口")
     ap.add_argument("--no-xr", action="store_true", help="不起假 PICO（teleop:=false）")
+    ap.add_argument("--dataset-root", default="~/micromani_datasets_sim", help="模拟录制的数据集根目录")
     args = ap.parse_args()
 
     sims: list[subprocess.Popen] = []
@@ -46,8 +48,9 @@ def main() -> int:
             sims.append(p)
             cfg["arms"][hw]["pgea"]["port"] = port
         cfg["nodes"]["pico_bridge"]["sdk_module"] = "micromani_hw.xr_sim"
+        cfg["nodes"].setdefault("recorder", {})["dataset_root"] = str(Path(args.dataset_root).expanduser())
         (work / "config").mkdir()
-        for d in ("hwlib", "web", ".venv"):                    # launch 按“配置所在仓库”找这些目录
+        for d in ("hwlib", "web", ".venv", ".venv-lerobot", "tools"):   # launch 按“配置所在仓库”找这些目录
             if (ROOT / d).exists():
                 (work / d).symlink_to(ROOT / d)
         cfg_path = work / "config" / "sides.yaml"

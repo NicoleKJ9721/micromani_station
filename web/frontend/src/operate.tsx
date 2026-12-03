@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { HwSide, OperatorSide, Snapshot, StationConfig } from "./types";
+import type { ActionResult, HwSide, OperatorSide, RecorderState, Snapshot, StationConfig } from "./types";
 import { GEAR_LABEL, GRIP_LABEL, S, THERMAL_LABEL } from "./types";
 import { Chart } from "./chart";
 import {
@@ -7,7 +7,7 @@ import {
   type Level, type Sample,
 } from "./model";
 
-export type Act = (path: string, label: string) => void;
+export type Act = (path: string, label: string, body?: unknown) => Promise<ActionResult> | void;
 export type Busy = (path: string) => boolean;
 
 const OP_LABEL: Record<OperatorSide, string> = { left: "操作者左手", right: "操作者右手" };
@@ -186,33 +186,89 @@ export function HandCharts({ side, station, hist }: { side: OperatorSide; statio
 }
 
 // ------------------------------------------------------------------ 录制条
+const REC = { IDLE: 0, RECORDING: 1, PENDING: 2, ERROR: 3 };
+
+function DatasetEditor({ rec, act, busy, onClose }: { rec: RecorderState | null; act: Act; busy: Busy; onClose: () => void }) {
+  const [name, setName] = useState(rec?.dataset || `micro_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`);
+  const [task, setTask] = useState(rec?.task ?? "");
+  const bad = !name.trim() || /[\\/]/.test(name) || name.trim().startsWith(".");
+  const submit = async () => {
+    const r = await act("recorder/dataset", rec?.dataset === name.trim() ? "更新任务" : "打开数据集", { name: name.trim(), task: task.trim() });
+    if (r && r.success) onClose();
+  };
+  return (
+    <div className="ds-edit">
+      <label>数据集<input className="mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="目录名，如 peg_insert_1204" /></label>
+      <label className="grow">任务描述<input value={task} onChange={(e) => setTask(e.target.value)} placeholder="LeRobot task，如：左手夹取金腔插入套筒" /></label>
+      <span className="muted small">{rec?.dataset_root || "~/micromani_datasets"}/{name.trim() || "…"}（已有则续写）</span>
+      <button className="btn btn-primary" disabled={bad || busy("recorder/dataset")} onClick={submit}>
+        {busy("recorder/dataset") ? "打开中…" : "确定"}</button>
+      <button className="btn" onClick={onClose}>取消</button>
+    </div>
+  );
+}
+
 export function RecordBar({ snap, station, alarms, act, busy }: {
   snap: Snapshot | null; station: StationConfig; alarms: number; act: Act; busy: Busy;
 }) {
   const st = snap?.safety && fresh(snap.safety) ? snap.safety.state : -1;
-  const recording = st === S.RECORDING;
+  const rec = snap?.recorder && snap.recorder.age_s < 2 ? snap.recorder : null;
+  const rs = rec?.state ?? -1;
+  const recording = rec ? rs === REC.RECORDING : st === S.RECORDING;
+  const pending = rs === REC.PENDING;
   const [since, setSince] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
-  useEffect(() => { setSince(recording ? Date.now() : null); }, [recording]);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { if (recording) setSince(Date.now()); else if (!pending) setSince(null); }, [recording, pending]);
   useEffect(() => { const h = window.setInterval(() => setNow(Date.now()), 100); return () => window.clearInterval(h); }, []);
-  const el = since ? (now - since) / 1000 : 0;
+  const el = rec && (recording || pending) ? rec.elapsed_s : since ? (now - since) / 1000 : 0;
   const mmss = `${String(Math.floor(el / 60)).padStart(2, "0")}:${(el % 60).toFixed(2).padStart(5, "0")}`;
   const ts = since ? new Date(since).toLocaleTimeString("zh-CN", { hour12: false }) + "." + String(since % 1000).padStart(3, "0") : "—";
+  const active = recording || pending;
+  const fpsCls = !rec || !recording ? "" : rec.measured_fps >= 29 ? "t-ok" : rec.measured_fps >= 27 ? "t-warn" : "t-err";
+
+  const available = station.recording_available && !!rec;
+  const ready = available && rec!.writer_ready && rs === REC.IDLE;
+  const why = !station.recording_available ? "录制节点未启动（需要 .venv-lerobot）" : !rec ? "录制节点无响应"
+    : !rec.writer_ready ? "先设置数据集" : rs !== REC.IDLE ? "上一条片段尚未保存或丢弃" : st !== S.TELEOP ? "先进入遥操作" : "";
+  const label = recording ? "录制中" : pending ? "待保存" : rs === REC.ERROR ? "录制异常" : "未在录制";
+
   return (
-    <footer className="recbar">
-      {recording ? <span className="recdot" /> : <span className="recdot idle" />}
-      <b>{recording ? "录制中" : "未在录制"}</b>
-      <div className="rec-kv">
-        <span>开始<b className="mono">{ts}</b></span>
-        <span>时长<b className="mono">{recording ? mmss : "—"}</b></span>
-        <span>{recording ? "本条力超限" : "累计力超限"}<b className={`mono ${alarms ? "t-err" : "t-ok"}`}>{alarms} 次</b></span>
-        {!station.recording_available && <span className="muted">录制节点（M4）接入后显示帧数、实测帧率、对齐异常、数据集与已保存条数</span>}
+    <footer className="recbar-wrap">
+      {editing && <DatasetEditor rec={rec} act={act} busy={busy} onClose={() => setEditing(false)} />}
+      <div className="recbar">
+        <span className={`recdot ${recording ? "" : pending ? "pend" : "idle"}`} />
+        <b>{label}</b>
+        <button className="ds-chip" disabled={!available || active} onClick={() => setEditing((v) => !v)}
+          title={active ? "录制中或有待处理片段，不能切换数据集" : "设置数据集与任务描述"}>
+          <span className="muted">数据集</span>
+          <b className="mono">{rec?.dataset || "未设置"}</b>
+          {rec?.writer_ready && <span className="muted">· 已存 {rec.saved_episodes} 条</span>}
+          {rec?.task && <span className="ds-task" title={rec.task}>· {rec.task}</span>}
+          <span className="muted">✎</span>
+        </button>
+        <div className="rec-kv">
+          <span>开始<b className="mono">{active ? ts : "—"}</b></span>
+          <span>时长<b className="mono">{active ? mmss : "—"}</b></span>
+          {rec && <span>帧数<b className="mono">{active ? rec.frames : "—"}</b></span>}
+          {rec && <span>实测帧率<b className={`mono ${fpsCls}`}>{recording ? rec.measured_fps.toFixed(1) : "—"}</b></span>}
+          {rec && <span>对齐异常<b className={`mono ${active ? (rec.alignment_exceptions ? "t-warn" : "t-ok") : ""}`}>{active ? rec.alignment_exceptions : "—"}</b></span>}
+          <span>{active ? "本条力超限" : "累计力超限"}<b className={`mono ${alarms ? "t-err" : "t-ok"}`}>{alarms} 次{rec && active ? ` / ${rec.force_alarm_frames} 帧` : ""}</b></span>
+          {rec && (rs === REC.ERROR || (!rec.writer_ready && rec.message)) && <span className={rs === REC.ERROR ? "t-err" : "muted"}>{rec.message}</span>}
+          {!available && <span className="muted">{why}</span>}
+        </div>
+        {recording
+          ? <button className="btn btn-danger" disabled={busy("safety/stop_recording")} onClick={() => act("safety/stop_recording", "停止录制")}>■ 停止</button>
+          : pending
+            ? <>
+                <button className="btn btn-primary" disabled={busy("recorder/save") || busy("recorder/discard")}
+                  onClick={() => act("recorder/save", "保存片段")}>{busy("recorder/save") ? "保存中…" : `✓ 保存（${rec!.frames} 帧）`}</button>
+                <button className="btn" disabled={busy("recorder/save") || busy("recorder/discard")}
+                  onClick={() => { if (window.confirm(`丢弃这条 ${rec!.frames} 帧的片段？`)) act("recorder/discard", "丢弃片段"); }}>✕ 丢弃</button>
+              </>
+            : <button className="btn btn-primary" disabled={!ready || st !== S.TELEOP || busy("safety/start_recording")} title={why}
+                onClick={() => act("safety/start_recording", "开始录制")}>● 开始录制</button>}
       </div>
-      {recording
-        ? <button className="btn btn-danger" disabled={busy("safety/stop_recording")} onClick={() => act("safety/stop_recording", "停止录制")}>■ 停止</button>
-        : <button className="btn btn-primary" disabled={st !== S.TELEOP || !station.recording_available || busy("safety/start_recording")}
-            title={!station.recording_available ? "录制节点（M4）尚未接入" : st !== S.TELEOP ? "先进入遥操作" : ""}
-            onClick={() => act("safety/start_recording", "开始录制")}>● 开始录制</button>}
     </footer>
   );
 }

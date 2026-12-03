@@ -169,10 +169,23 @@ h2, h3 { margin: 0; }
 .plot-area .unit.l { left: 0; } .plot-area .unit.r { right: 0; }
 
 /* 录制条 */
-.recbar { display: flex; align-items: center; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--panel); }
+.recbar-wrap { border-top: 1px solid var(--line); background: var(--panel); }
+.recbar { display: flex; align-items: center; gap: 14px; padding: 8px 14px; }
 .recbar > b { font-size: 14px; white-space: nowrap; }
 .recdot { width: 10px; height: 10px; border-radius: 50%; background: var(--err); box-shadow: 0 0 0 4px rgba(255,90,106,.25); flex: none; }
 .recdot.idle { background: var(--mut); box-shadow: none; }
+.recdot.pend { background: var(--warn); box-shadow: 0 0 0 4px rgba(240,164,58,.25); }
+.ds-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 34%; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel2); color: var(--tx); font-size: 12px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.ds-chip:disabled { cursor: default; opacity: .85; }
+.ds-chip:not(:disabled):hover { border-color: var(--pri); }
+.ds-task { color: var(--tx2); overflow: hidden; text-overflow: ellipsis; }
+.ds-edit { display: flex; align-items: flex-end; gap: 10px; padding: 8px 14px; border-bottom: 1px dashed var(--line); }
+.ds-edit label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--mut); }
+.ds-edit label.grow { flex: 1; }
+.ds-edit input { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; color: var(--tx); padding: 6px 8px; font-size: 13px; min-width: 220px; }
+.ds-edit input:focus { outline: none; border-color: var(--pri); }
+.ds-edit .small { align-self: center; }
 .rec-kv { display: flex; gap: 14px; flex: 1; color: var(--tx2); align-items: center; flex-wrap: wrap; }
 .rec-kv b { color: var(--tx); font-weight: 600; margin-left: 4px; }
 

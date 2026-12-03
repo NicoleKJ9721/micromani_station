@@ -31,6 +31,10 @@ class FakeBackend:
         self.calls.append((service, timeout_s))
         return self.reply
 
+    def call_set_dataset(self, name, task, timeout_s):
+        self.calls.append((f"set_dataset:{name}:{task}", timeout_s))
+        return (True, f"数据集 {name} 就绪")
+
 
 @pytest.fixture
 def rig(tmp_path):
@@ -102,3 +106,16 @@ def test_websocket_pushes_snapshots(rig):
     with client.websocket_connect("/ws") as ws:
         a, b = json.loads(ws.receive_text()), json.loads(ws.receive_text())
     assert a["safety"]["state"] == 1 and b["arms"]["hw_left"]["enc_pos"][0] is None
+
+
+def test_recorder_routes(rig):
+    client, backend, events = rig
+    r = client.post("/api/recorder/dataset", json={"name": " peg_1204 ", "task": "插装 "}).json()
+    assert r == {"success": True, "message": "数据集 peg_1204 就绪"}
+    assert client.post("/api/recorder/save").json()["success"]
+    assert client.post("/api/recorder/discard").json()["success"]
+    assert backend.calls == [("set_dataset:peg_1204:插装", 180.0), ("/recorder/save_episode", 300.0),
+                             ("/recorder/discard_episode", 30.0)]
+    assert client.post("/api/recorder/delete_all").status_code == 404
+    assert client.post("/api/recorder/dataset", json={"name": ""}).status_code == 422
+    assert [e["text"] for e in events.items()][-2:] == ["保存片段：好", "丢弃片段：好"]

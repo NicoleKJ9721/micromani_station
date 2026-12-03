@@ -7,6 +7,8 @@
   POST /api/safety/{name}              estop / ack / arm / disarm / start_teleop / stop_teleop / start_recording / stop_recording
   POST /api/gripper/{hw}/{name}        initialize / enable / disable / clear_error
   POST /api/arm/{hw}/{name}            stop
+  POST /api/recorder/dataset           {name, task}：打开 / 新建数据集，或只改任务（micromani_msgs/SetDataset）
+  POST /api/recorder/{name}            save / discard（待处理片段）
   其余路径                              web/dist 静态页面
 只开放白名单内的 std_srvs/Trigger 服务；网关本身不直接发运动指令，所有安全约束仍由 safety_supervisor 与驱动执行。
 """
@@ -23,20 +25,25 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from micromani_hw.config import HW_SIDES, StationConfig
 
 SAFETY_ACTIONS = ("estop", "ack", "arm", "disarm", "start_teleop", "stop_teleop", "start_recording", "stop_recording")
 GRIPPER_ACTIONS = ("initialize", "enable", "disable", "clear_error")
 ARM_ACTIONS = ("stop",)
+RECORDER_ACTIONS = {"save": "save_episode", "discard": "discard_episode"}
 DEFAULT_TIMEOUT_S = 3.0
-SLOW_TIMEOUT_S = {"initialize": 12.0}           # 夹爪初始化最长约 8 s
+SLOW_TIMEOUT_S = {"initialize": 12.0,           # 夹爪初始化最长约 8 s
+                  "save": 300.0, "discard": 30.0}   # 保存 = 视频编码 + finalize，长片段可能几十秒
+DATASET_TIMEOUT_S = 180.0                       # 首次打开要拉起写入进程并导入 torch / lerobot
 ESTOP_TIMEOUT_S = 1.0
 
 ACTION_LABEL = {
     "estop": "急停", "ack": "复位急停", "arm": "使能", "disarm": "失能", "start_teleop": "开始遥操作",
     "stop_teleop": "停止遥操作", "start_recording": "开始录制", "stop_recording": "停止录制",
     "initialize": "夹爪初始化", "enable": "夹爪使能", "disable": "夹爪断使能", "clear_error": "夹爪清错", "stop": "滑台停止",
+    "save": "保存片段", "discard": "丢弃片段",
 }
 HW_LABEL = {"hw_left": "硬件左臂", "hw_right": "硬件右臂"}
 AXIS_NAMES = ["X", "Y", "Z", "Roll", "Pitch", "Yaw"]
@@ -46,6 +53,12 @@ AXIS_UNITS = ["mm", "mm", "mm", "°", "°", "°"]
 class Backend(Protocol):
     def snapshot(self) -> dict[str, Any]: ...
     def call_trigger(self, service: str, timeout_s: float) -> tuple[bool, str]: ...
+    def call_set_dataset(self, name: str, task: str, timeout_s: float) -> tuple[bool, str]: ...
+
+
+class DatasetRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    task: str = Field(default="", max_length=500)
 
 
 class EventLog:
@@ -136,6 +149,18 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         if hw not in hw_sides or name not in ARM_ACTIONS:
             raise HTTPException(404, f"未知操作 {hw}/{name}")
         return run(f"/{hw}/arm/{name}", name, f"{HW_LABEL.get(hw, hw)} ")
+
+    @app.post("/api/recorder/dataset")
+    def recorder_dataset(req: DatasetRequest) -> dict[str, Any]:
+        ok, msg = backend.call_set_dataset(req.name.strip(), req.task.strip(), DATASET_TIMEOUT_S)
+        events.add("info" if ok else "warn", f"录制数据集：{msg}")
+        return {"success": ok, "message": msg}
+
+    @app.post("/api/recorder/{name}")
+    def recorder_action(name: str) -> dict[str, Any]:
+        if name not in RECORDER_ACTIONS:
+            raise HTTPException(404, f"未知操作 {name}")
+        return run(f"/recorder/{RECORDER_ACTIONS[name]}", name, "")
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket) -> None:

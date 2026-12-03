@@ -67,13 +67,14 @@ export default function App() {
     return () => { stop = true; };
   }, []);
 
-  const act = useCallback(async (path: string, label: string) => {
+  const act = useCallback(async (path: string, label: string, body?: unknown) => {
     setPending((p) => new Set(p).add(path));
-    const r: ActionResult = await postAction(path);
+    const r: ActionResult = await postAction(path, body);
     setPending((p) => { const n = new Set(p); n.delete(path); return n; });
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-3), { id, ok: r.success, text: `${label}：${r.message || (r.success ? "完成" : "失败")}` }]);
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), r.success ? 3500 : 8000);
+    return r;
   }, []);
   const busy = useCallback((p: string) => pending.has(p), [pending]);
   const estop = useCallback(() => act("safety/estop", "急停"), [act]);

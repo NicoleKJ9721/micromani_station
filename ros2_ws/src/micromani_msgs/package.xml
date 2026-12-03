@@ -3,7 +3,7 @@
 <package format="3">
   <name>micromani_msgs</name>
   <version>0.1.0</version>
-  <description>新平台双臂微纳操作站的平台专用消息（服务统一用 std_srvs/Trigger、SetBool）。</description>
+  <description>新平台双臂微纳操作站的平台专用消息（服务优先用 std_srvs/Trigger、SetBool；带参数的录制设置用 SetDataset）。</description>
   <maintainer email="kj@example.invalid">KJ</maintainer>
   <license>Proprietary</license>
 

@@ -1,9 +1,10 @@
-"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、pico_bridge、teleop_mapper、web_gateway。
+"""一键起新平台控制层：mc600_node×N、pgea_node×N、safety_supervisor、pico_bridge、teleop_mapper、recorder、web_gateway。
 
 用法（先 source ROS 与 ros2_ws/install，并激活项目 venv）：
     ros2 launch micromani_drivers station.launch.py config:=/home/nkj/Projects/micromani_station/config/sides.yaml
 可选：teleop:=false（不起 pico_bridge 与 teleop_mapper，例如只做手动点动 / 探底）；
-      web:=false（不起 Web 网关）；web_port:=8080。
+      web:=false（不起 Web 网关）；web_port:=8080；
+      recorder:=auto|true|false（录制节点；auto = 仓库里有 .venv-lerobot 就起）、dataset:=<名称>（启动即打开）。
 
 全部参数来自 config/sides.yaml（左右与轴映射只在那里定义一次）。配置所在仓库的 hwlib 会自动加入
 launch 进程与各节点的 PYTHONPATH，不要求把 micromani_hw 装进 venv；仓库 .venv 的 site-packages（xrobotoolkit-sdk、
@@ -52,9 +53,20 @@ def _setup(context, *_args, **_kwargs):
     if LaunchConfiguration("force_sim").perform(context).lower() in ("1", "true", "yes"):
         actions.append(Node(package="micromani_drivers", executable="force_sim", name="force_sim",
                             parameters=[{"sides": list(cfg.arms)}], additional_env=env, output="screen"))
+    rec = LaunchConfiguration("recorder").perform(context).lower()
+    rec_on = rec in ("1", "true", "yes") or (rec == "auto" and (repo / ".venv-lerobot" / "bin" / "python").exists())
+    if rec_on:
+        params = {"config": str(cfg_path.resolve()), **cfg.nodes.get("recorder", {})}
+        for k in ("dataset", "dataset_root"):
+            v = LaunchConfiguration(k).perform(context)
+            if v:
+                params[k] = v
+        actions.append(Node(package="micromani_drivers", executable="recorder", name="recorder",
+                            parameters=[params], additional_env=env, output="screen"))
     if LaunchConfiguration("web").perform(context).lower() in ("1", "true", "yes"):
         web = {"config": str(cfg_path.resolve()), "static_dir": str(repo / "web" / "dist"),
-               "port": int(LaunchConfiguration("web_port").perform(context)), **cfg.nodes.get("web_gateway", {})}
+               "port": int(LaunchConfiguration("web_port").perform(context)), "recording_available": rec_on,
+               **cfg.nodes.get("web_gateway", {})}
         actions.append(Node(package="micromani_drivers", executable="web_gateway", name="web_gateway",
                             parameters=[web], additional_env=env, output="screen"))
     return actions
@@ -67,5 +79,8 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("web", default_value="true", description="是否启动 Web 网关"),
         DeclareLaunchArgument("web_port", default_value="8080", description="Web 界面端口"),
         DeclareLaunchArgument("force_sim", default_value="false", description="无硬件演示：起六维力模拟节点"),
+        DeclareLaunchArgument("recorder", default_value="auto", description="录制节点：auto / true / false"),
+        DeclareLaunchArgument("dataset", default_value="", description="录制节点启动即打开的数据集名称"),
+        DeclareLaunchArgument("dataset_root", default_value="", description="数据集根目录（默认 ~/micromani_datasets）"),
         OpaqueFunction(function=_setup),
     ])

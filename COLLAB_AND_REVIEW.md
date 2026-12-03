@@ -1024,3 +1024,21 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **5. 流程教训**：停演示栈时对进程组发 SIGINT 会误伤 Desktop Commander 自身（导致连接断开、后续脚本中止），改为按进程名停止（`/tmp/stop_sim.sh`）。
 
 测试：`test_gateway.py` 增加力阈值 / 相机断言；`test_ros_launch.py` 增加六维力模拟与快照力数据断言。全量 **191 passed**。
+
+### [2026-12-04] `[Opus 5.5]` Round 15：M4 录制（B-27）——未等复评
+
+**架构（沿用 Round 14 的决定）**：ROS 侧 `recorder` 节点（Python 3.10）负责时间对齐与组帧，LeRobot 写盘在独立进程 `tools/lerobot_writer.py`（`.venv-lerobot`，Python 3.12 + lerobot 0.7.0），两者经 stdin/stdout 的帧协议通信（`micromani_hw.recording.protocol`：4 字节长度 + 严格 JSON 头 + 二进制块，图像块留给 B-28）。纯 Python 核心在 `hwlib/micromani_hw/recording/`（`contract` / `aligner` / `core` / `writer_client`），ROS 节点是薄壳。
+
+**数据契约与旧平台一致**（`contract.py` 照搬旧平台 `dataset_recorder.py` / `data_contract.py`）：`observation.state` / `action` 14 维（操作者左在前：x,y,z µm、roll,pitch,yaw mdeg、夹爪开口 mm），`observation.pulses` 12 维，`observation.force_left/right` 6 维（N、N·m，`units.force = SI`），`observation.gripper_current_raw/valid` 2 维（名称沿用 `operator_left.gcu_raw`）；`codebase_version v3.0`、`robot_type dual_arm_micro_assembly`、`meta/appstation_info.json`（dataContract v2、recordingFormat、采集条件、硬件、每条质检 episodeQuality、会话历史）。新硬件只改数值语义并写进 appstation_info：pulses = MC600 指令脉冲，gripper_current_raw = PGEA 电流寄存器原值，夹爪 0–10 mm。旁路数据（不进主特征）：`encoder_raw/episode_XXXXXX.parquet`（编码器原值、编码器位置、跟随误差）、`gripper_raw/…`（开口、千分位置、电流、温度、夹持 / 热状态）。
+
+**对齐（沿用旧平台）**：主机单调时钟收包时刻；帧时刻 t_k = t0 + k/30，滞后 0.1 s 组帧；各源取 |Δt| ≤ max_skew（滑台 50 ms、夹爪 70 ms、力 30 ms）的最近样本，取不到时回退到不晚于 t_k 的最新样本（≤1 s）并计“对齐异常”；action 取 t_k 时刻已下发的最新 teleop 目标（ArmTarget 绝对模式 / GripperCommand，≤1 s），没有则取观测（同旧平台 ACTION_STALE_S）。力传感器没出现过时力特征填 0。
+
+**流程（用户要求“手动开始、手动停止”）**：开始 / 停止仍是 `/safety/start_recording`、`/safety/stop_recording`；recorder 跟随 `/safety/status` 的 RECORDING 状态：进入即开一条，离开（停止 / 停遥操作 / 急停）即补齐到停止时刻并进入“待保存”，由操作者点“保存”（`/recorder/save_episode`）或“丢弃”（`/recorder/discard_episode`）；待保存时不能开新的一条（拒绝并提示）。数据集用 `/recorder/set_dataset`（新增 `micromani_msgs/SetDataset`）打开 / 新建 / 续写，名称相同则只改任务描述；续写前核对特征与 fps，不一致拒绝。每条保存后 `finalize` 再 `resume`（崩溃 / 断电时已保存的条目完整可读），写法同旧平台 native writer（metadata_buffer_size=1、batch_encoding_size=1、streaming_encoding）。写入进程忽略 SIGINT，由 recorder 发 close / 关管道收尾。
+
+**界面**：录制条增加数据集芯片（名称 · 已存条数 · 任务，点击编辑）、帧数、实测帧率（≥29 绿 / ≥27 黄 / 其余红）、对齐异常、力超限（次数 / 帧数），停止后出现“保存（N 帧）/ 丢弃”；开始按钮在“未设数据集 / 有待保存 / 非遥操作”时禁用并给出原因。网关新增 `POST /api/recorder/dataset`、`/api/recorder/save|discard`，快照增加 `recorder`。
+
+**启动**：`station.launch.py recorder:=auto`（默认；仓库有 `.venv-lerobot` 即启动）、`dataset:=<名称>`、`dataset_root:=`；`sides.yaml nodes.recorder.dataset_root` 默认 `~/micromani_datasets`；`tools/sim_station.py` 的模拟数据写 `~/micromani_datasets_sim`（与真机数据分开）。
+
+**测试**：`test_recording.py`（契约与旧平台一致、协议、时间缓冲、单位与侧序换算、episode 状态机、对齐异常回退、旁路行）；`test_lerobot_writer.py`（真实 LeRobot 写入：录 3 条 + 丢 1 条 + 关闭后续写，用 `LeRobotDataset` 读回核对条数 / 帧数 / 特征名 / 数值 / task，旁路 parquet、质检记录；特征不一致拒绝续写）；`test_ros_launch.py` 增加整套 launch 下经网关设数据集 → 遥操作 → 录约 2 s → 待保存 → 保存，校验落盘 info.json / 旁路 / appstation_info。全量 **201 passed**。
+
+**遗留**：相机图像（B-28）接入后 `frame` 带图像块；4K 显微 30 Hz 原图走管道约 750 MB/s，B-28 需先定显微录制分辨率（或改共享内存）。数据集页（浏览 / 回放 / 质检，B-32）待做。

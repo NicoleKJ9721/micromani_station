@@ -95,6 +95,23 @@ export interface ForceState extends Fresh {
   values: number[];                          // Fx Fy Fz（mN）Mx My Mz（mN·m）
 }
 
+export interface RecorderState extends Fresh {
+  state: number;                             // 0 IDLE 1 RECORDING 2 PENDING 3 ERROR
+  state_name: "IDLE" | "RECORDING" | "PENDING" | "ERROR";
+  message: string;
+  writer_ready: boolean;
+  dataset_root: string;
+  dataset: string;
+  task: string;
+  frames: number;
+  elapsed_s: number;
+  measured_fps: number;
+  alignment_exceptions: number;
+  force_alarm_frames: number;
+  saved_episodes: number;
+  total_frames: number;
+}
+
 export interface StationEvent {
   t: number;
   level: "info" | "warn" | "error";
@@ -110,6 +127,7 @@ export interface Snapshot {
   force: Partial<Record<HwSide, ForceState | null>>;
   teleop: TeleopState | null;
   xr: XrState | null;
+  recorder?: RecorderState | null;
   events: StationEvent[];
 }
 
