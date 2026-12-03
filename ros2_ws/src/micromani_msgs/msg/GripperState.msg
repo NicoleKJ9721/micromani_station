@@ -12,6 +12,7 @@ bool online
 bool initialized
 bool enabled
 bool disable_latched           # 断使能锁存：为 true 时任何运动指令都被驱动拒绝
+bool watchdog_holding          # 遥操作断流超时后保持当前开口；收到新指令自动解除
 
 float32 opening_mm
 uint16 position_permille       # 0–1000（夹爪寄存器原值，录制旁路 gripper_raw/ 的来源）

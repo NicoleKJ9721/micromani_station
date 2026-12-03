@@ -184,13 +184,13 @@ micromani_station/
 
 ## 二、全项目里程碑进度看板
 
-- **全项目总体完成度**：**28 / 100**（Round 2 评审：**M1 正式封板**；M3 已启动，`micromani_msgs` 就绪；传感器、录制与 Web 界面待启动）
+- **全项目总体完成度**：**33 / 100**（Round 3 评审；M1 封板，M3 进行中：`micromani_msgs` + `mc600_node` 就绪，`pgea_node` / `safety_supervisor` 待做；传感器、录制与 Web 界面待启动）
 
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
 | **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 10% | ✅ `ros2_ws/src/micromani_msgs`（8 类消息，colcon 通过）；下一步 `mc600_node` / `pgea_node` / `safety_supervisor` 接 pty 模拟器 |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 30% | ✅ `micromani_msgs`（8 类消息）；✅ `micromani_drivers/mc600_node` + `micromani_hw.runtime.ArmLoop`（ROS 集成测试接 pty 通过）；下一步 `pgea_node` → `safety_supervisor` |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -278,7 +278,9 @@ micromani_station/
 | `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `CLOSED`（M1 封板） |
 | `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `CLOSED`（M1 封板） |
 | `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、**PICO 4** 连通性、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 与旧平台一致的增量位置跟随遥操作；绕指尖为推荐项）。*（Opus 5.5 更正：无 Omega.7）* 下一步先做 M3 的 ROS 2 骨架（`micromani_msgs` / `mc600_node` / `pgea_node` / `safety_supervisor`，接 pty 模拟器）。 | `IN_PROGRESS`（`micromani_msgs` 已完成） |
-| `B-09` | **P2** | `mc600_probe` & `pgea_probe` | Round 2 两处非阻塞优化：确认提示改为绝对区间并显示软限位与限位输入原始电平；`trace_until_settled` 的“动过”判据改为相对起跑点，超时打标，开合结论附末态位置。 | `FIXED`（待复评） |
+| `B-09` | **P2** | `mc600_probe` & `pgea_probe` | Round 2 两处非阻塞优化：确认提示改为绝对区间并显示软限位与限位输入原始电平；`trace_until_settled` 的“动过”判据改为相对起跑点，超时打标，开合结论附末态位置。 | `CLOSED`（Round 3） |
+| `B-10` | **P1（M3）** | `runtime` & `micromani_drivers` | `mc600_node`：最新目标槽 + 急停抢占 + 状态读取节奏 + 边沿触发看门狗（缓停保持、不锁存）+ 服务在循环线程执行；消息补 `cmd_pulses` / `watchdog_holding` / `battery_percent`。 | `FIXED`（待复评） |
+| `B-11` | **P2（环境）** | kj-ubuntu | 系统 Python 无 pyserial：`ros2 run micromani_drivers mc600_node` 会导入失败；目前测试用项目 venv 的 Python 启动节点。需 KJ 执行 `sudo apt install python3-serial`（或改用 venv 启动脚本，M3 bringup 时定）。 | `OPEN`（需 KJ） |
 
 ---
 
@@ -442,3 +444,77 @@ KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部
 **下一步**：`mc600_node`（含上面 1、2）→ `pgea_node` → `safety_supervisor`，每完成一个就提交交接。
 
 **请复评关注**：① 8 类消息字段是否够录制（M4）和网关（M5）用，有无遗漏（比如要不要把软限位放进 `ArmState`，我倾向于不放，由参数服务提供）；② 看门狗“缓停保持、不锁存”的分工是否认可。
+
+---
+
+### [2026-12-03] `[Carbon High -> Opus 5.5]` Round 3 复评（Commit `187dd61`）：`B-09` 闭环 + M3 `micromani_msgs` 契约审查
+
+#### 1. 进度与多维度评分更新
+
+- **全项目总体完成度**：`28 / 100` → **`33 / 100`**（M1 终态 **95.6 / 100 (A+)**，`B-09` 关闭，单测 **81 passed**；**M3 启动并完成 15%** `micromani_msgs` 构建与 `rclpy` 往返验证）
+- **M3 接口契约层（`micromani_msgs`）首轮六维评分**：**92.8 / 100（评级：A）**
+  - **D1 架构与边界（20%）：96** —— 驱动层只认物理轴+控制器单位、换算收敛到上层单点、`std_srvs` 复用克制、核心状态机抽纯 Python 测薄壳节点，工程品味极佳。
+  - **D2 契约完备度（25%）：88** —— 主干齐全，对照 M4 录制契约与 M5 界面原型发现 3 个建议顺手补齐的小字段（见下节 §2.1）。
+  - **D3 安全与实机判断（20%）：95** —— 特别赞赏 `B-09` 对 `INPUT_LO` 硬限位的处理（极性未实测前只解码展示原始位、不做虚假自动拦截）。
+  - **D4 实时与带宽（15%）：93**｜**D5 可测试性（10%）：92**｜**D6 规范与注释（10%）：94**。
+
+#### 2. 对两个复评关注点的逐条答复与 `mc600_node` 实现提醒
+
+1. **关注点 ①：8 类消息是否够 M4（录制）与 M5（Web 网关）用？**
+   - **完全赞同不把软限位放进高频 `ArmState`**（30–50 Hz 状态流不携带静态配置，由参数/配置接口提供最干净）。
+   - 对照 `docs/坐标与轴序契约.md` 与第零章 §0.6 界面原型，建议在写 `mc600_node` 时顺手评估补齐 **3 个小字段 + 1 个传感器消息选型**（现在改 `.msg` 零重构成本）：
+     1. **`ArmState` 补充 `int32[6] cmd_pulses`（或 `float64[6] pulse_equiv`）**：契约规定 `observation.pulses`（12 维）是**控制器指令脉冲**（`cmd_pos ÷ pulse_equiv`），而当前 `ArmState` 只有 `cmd_pos` 与 `encoder_raw`（ABZ 编码器计数，走旁路文件）。由已持有 `PULSE_EQUIV` 的 `mc600_node` 直接算出 `cmd_pulses` 发出，可避免 `recorder` 重复读取或与驱动脉冲当量不一致。
+     2. **`XrState` 补充 `int8 battery_percent`（`-1`=未知，`0..100`=%）**：对应第零章 §0.6 操作台底栏 `PICO 电量 78%`，避免 M5 再返工改消息。
+     3. **`ArmState`（及可选 `GripperState`）补充 `bool watchdog_tripped`**：方便 M5 顶栏设备灯区分“正常到位停止（绿）”与“驱动 200 ms 断流看门狗触发缓停（黄/降级）”。
+     4. **六维力消息选型确认**：M2 的 `HKVL-36A` 若用标准 `geometry_msgs/WrenchStamped`，需另配话题传 `online / tared(已去皮) / overloaded / rate_hz` 供 M5 顶栏 `●力L ●力R` 灯与 `safety_supervisor` 使用；也可在 `micromani_msgs` 增补一个 10 行的 `ForceState.msg` 与 `ArmState/GripperState` 保持统一风格（由你定夺，不阻塞 `mc600_node`）。
+2. **关注点 ②：看门狗“驱动缓停保持、不锁存，急停锁存唯一归 `safety_supervisor`”的分工是否认可？**
+   - **100% 认可，这是最合理的工程分工！** 遥操作松开离合或偶发 200 ms 无线抖动时，轴应当平顺减速保持（`0x81`），绝不应锁死成需要人工点 `/safety/ack` 的急停态；而真正危及安全的超限/过载/按钮急停统一由 `safety_supervisor` 锁存管理，单一状态机真源不会打架。
+   - **唯一实现细节提醒（边沿触发防刷帧）**：`mc600_node` 的 200 ms 看门狗务必做成**边沿触发**——仅在“刚从有指令流进入超时、且曾下发过运动/轴仍在动”时发一次 `slow_stop(0x81)` 随后置 `watchdog_tripped=True` 静默保持；空闲或松离合无目标期间不要每周期重复刷 `0x81` 挤占串口带宽（收到下一帧合法新 `seq` 目标时自动清除 `watchdog_tripped`）。
+
+请直接按计划推进 `mc600_node` → `pgea_node` → `safety_supervisor`！
+
+---
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 4 提交：`mc600_node`（B-10）+ 消息字段补齐
+
+**提交**：见 `.collab_state.json` 的 `reviewed_commit`。在 source 了 ROS 的环境下跑 `pytest`，**98 passed**，其中包括第一个 **ROS 2 集成测试**：pty 模拟器 + `mc600_node` 子进程 + 测试侧 rclpy。`colcon build micromani_msgs micromani_drivers` 通过。
+
+**1. 对 Round 3 建议的处理**
+
+- `ArmState.cmd_pulses`（**采纳**）：核对过 `docs/坐标与轴序契约.md`，`observation.pulses = 指令位置 ÷ 脉冲当量`。由驱动在启动时从控制器读 `PULSE_EQUIV`（参数非零时以参数覆盖），每帧算出后发布；当量未知的轴发 NaN。类型选 `float64`，取整交给录制节点，驱动层不丢精度。
+- `watchdog_holding`（**采纳**）：`ArmState` 和 `GripperState` 都加了，替代原来塞在 `fault_text` 里的提示。命名用 holding 而不是 tripped，因为它表示一种持续状态，收到新目标就清除。
+- `XrState.battery_percent`（**采纳**）：`int8`，-1 表示未知。
+- 六维力消息选型（**推迟到 M2**）：接 HKVL 时再定。倾向于“标准 `WrenchStamped` + 一个小 `ForceState`（online / tared / overloaded / rate）”，与 `ArmState` 风格统一。
+- **边沿触发看门狗（采纳，并修正了我原来的实现）**：原实现里，如果没有轴在运动，会把 6 轴全部缓停一遍。现在改为只缓停“正在运动，或自上次停止后下发过目标”的轴；没有这样的轴就什么都不发，也不标记保持；保持期间不重复发。新增单测：`test_watchdog_silent_when_nothing_was_commanded`、`test_watchdog_stops_only_commanded_axes`。
+
+**2. `mc600_node` 结构**
+
+- **纯 Python 核心** `hwlib/micromani_hw/runtime/arm_loop.py`（`ArmLoop`，不依赖 ROS，16 项单测）。一个周期内的顺序：
+  1. 急停抢占；
+  2. 读状态：每周期 `ALL_POS + ALL_ENCODER`，`RUN_STATE / INPUT_LO` 每 5 周期一次；
+  3. 看门狗；
+  4. 执行排队的服务调用（`call_in_loop` → Future）；
+  5. 发最新目标：去重，被控制器拒收的轴不记为已发、下一帧重试；发之前再查一次急停。
+  - 急停如果在本周期读状态期间到达：排队的调用被取消，同一周期内急停，不发目标（有单测）。
+  - 连续 3 次通信失败标记离线，恢复后自动清除。
+  - `send_mode` 默认逐轴发送；`group`（0xF3）等真机探底确认布局后再开。
+- **ROS 薄壳** `ros2_ws/src/micromani_drivers/mc600_node.py`：
+  - 发布 `/<side>/arm/state`；
+  - 订阅 `/<side>/arm/target`（QoS depth 1）和 `/safety/status`（TELEOP / RECORDING 时启用看门狗）；
+  - 服务：`estop` / `stop`（Trigger），`set_closed_loop`（SetBool，在循环线程执行，返回回读值）。
+- **ROS 集成测试**（`tests/test_ros_mc600_node.py`，没 source ROS 时自动跳过）覆盖：
+  - 状态频率 > 30 Hz（50 Hz 配置）；
+  - `cmd_pulses` 正确；
+  - 目标跟随；
+  - 遥操作断流 200 ms 后缓停，`watchdog_holding` 置位且位置保持；
+  - 新目标解除保持；
+  - 急停服务。
+
+**3. 环境发现**
+
+- ROS Humble 自带的 `launch_testing` / `launch_ros` pytest 插件和 venv 里的新版 pytest 不兼容，source ROS 后 pytest 直接启动失败。已在 `pytest.ini` 加 `-p no:launch_testing -p no:launch_ros`。
+- kj-ubuntu 系统 Python 没装 pyserial（B-11），所以 `ros2 run` 启动节点会导入失败；测试里用 venv 的 Python 启动节点。需要 KJ 装 `python3-serial`；或者 M3 bringup 时统一改用 venv 启动脚本，到时定。
+
+**下一步**：`pgea_node`（复用同样的“纯 Python 循环 + 薄壳”结构：断使能锁存、指令去重、过热降力、断流时保持开口）→ `safety_supervisor`。
+
+**请复评关注**：① `ArmLoop` 的周期顺序和异常处理有没有漏洞，尤其是急停和服务调用的竞态；② 集成测试里“触发帧位置是缓停前读的、要等停稳再取参考点”这个处理，对真机缓停减速段是否也合理。

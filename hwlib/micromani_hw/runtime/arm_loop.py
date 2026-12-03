@@ -1,0 +1,325 @@
+"""单臂驱动主循环（不依赖 ROS）。ROS 节点 mc600_node 只是它的薄壳。
+
+一个周期（step）做的事，按顺序：
+  1. 急停抢占：有急停请求就先对 6 轴逐一急停，丢弃待发目标，本周期不再发任何运动指令。
+  2. 读状态：每周期读 ALL_POS + ALL_ENCODER；RUN_STATE 与 INPUT_LO 每 slow_every 个周期读一次。
+  3. 看门狗：遥操作激活时，超过 watchdog_s 没收到新目标 → 对正在运动或自上次停止后下发过目标的轴
+     缓停一次并保持（边沿触发：没有需要停的轴就什么都不发，保持期间不重复发）。
+     驱动层不锁存急停；锁存只归 safety_supervisor（Round 3 约定）。
+  4. 执行排队的一次性调用（服务请求：闭环开关、回零等），同样在急停之后。
+  5. 发目标：目标槽只保留最新一帧（队列深度 1）；发之前再检查一次急停标志。
+     只下发相对上次已发目标确有变化的轴（去重），绝对目标。
+
+串口访问全部发生在调用 step() 的那一个线程里；submit / request_estop 等可在任意线程调用。
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+from typing import Callable, Sequence
+
+from ..mc600 import protocol as p
+from ..mc600.client import AxisState, MC600Client
+
+FAULT_OK = 0
+FAULT_COMM = 1          # 连续通信失败
+FAULT_ESTOP_PARTIAL = 2  # 急停时有轴失败
+
+
+@dataclass
+class Target:
+    seq: int
+    position: Sequence[float]                 # 6 轴，控制器单位，物理轴序；未选中的轴忽略
+    axis_mask: int = 0x3F
+    max_velocity: Sequence[float] | None = None  # 0 或 None = 默认速度
+
+
+@dataclass
+class ArmLoopConfig:
+    default_velocity: tuple[float, ...] = (1.0,) * p.NUM_AXES
+    encoder_equiv: tuple[float | None, ...] = (None,) * p.NUM_AXES   # 控制器单位 / 编码器计数
+    pulse_equiv: tuple[float | None, ...] = (None,) * p.NUM_AXES     # 控制器单位 / 指令脉冲（PULSE_EQUIV 参数）
+    slow_every: int = 5
+    watchdog_s: float = 0.2
+    max_consecutive_errors: int = 3
+    send_mode: str = "per_axis"               # "per_axis" | "group"（群组帧布局经探底确认后再开）
+    group_layout: str = p.GROUP_LAYOUT_DLL84
+    dedupe_eps: float = 1e-9
+
+
+@dataclass
+class ArmSnapshot:
+    stamp: float
+    online: bool
+    cmd_pos: list[float]
+    cmd_pulses: list[float]
+    enc_pos: list[float]
+    encoder_raw: list[int]
+    following_error: list[float]
+    axis_running: list[bool]
+    group_running: bool
+    run_state_raw: int
+    inputs_raw: int
+    fault_code: int
+    fault_text: str
+    loop_rate_hz: float
+    watchdog_holding: bool
+    last_seq: int
+    stats: dict = field(default_factory=dict)
+
+
+class ArmLoop:
+    def __init__(self, client: MC600Client, config: ArmLoopConfig | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.c = client
+        self.cfg = config or ArmLoopConfig()
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._pending: Target | None = None
+        self._accepted_seq = -1
+        self._estop_req = threading.Event()
+        self._slow_stop_req = threading.Event()
+        self._teleop_active = False
+        self._last_target_t = clock()
+        self._holding = False
+        self._last_sent: list[float | None] = [None] * p.NUM_AXES
+        self._cycle = 0
+        self._errors = 0
+        self._fault_code = FAULT_OK
+        self._fault_text = ""
+        self._prev_step_t: float | None = None
+        self._rate = 0.0
+        self._state = AxisState()
+        self._inputs = 0
+        self._calls: list[tuple[Callable[[MC600Client], object], Future]] = []
+        self.stats = {"targets_accepted": 0, "targets_stale": 0, "targets_superseded": 0, "axis_commands": 0,
+                      "rejected_by_controller": 0, "estops": 0, "watchdog_trips": 0, "comm_errors": 0}
+
+    # ------------------------------------------------------------ 任意线程可调用
+    def submit(self, target: Target) -> bool:
+        """放入最新目标槽。seq 不大于已接受值的帧丢弃；未发出的旧帧被覆盖。"""
+        with self._lock:
+            if target.seq <= self._accepted_seq:
+                self.stats["targets_stale"] += 1
+                return False
+            if self._pending is not None:
+                self.stats["targets_superseded"] += 1
+            self._accepted_seq = target.seq
+            self._pending = target
+            self._last_target_t = self.clock()
+            self.stats["targets_accepted"] += 1
+            return True
+
+    def request_estop(self) -> None:
+        self._estop_req.set()
+
+    def request_slow_stop(self) -> None:
+        self._slow_stop_req.set()
+
+    def call_in_loop(self, fn: Callable[[MC600Client], object]) -> Future:
+        """把需要串口的一次性操作交给循环线程执行，返回 Future（服务回调里等待结果）。"""
+        fut: Future = Future()
+        with self._lock:
+            self._calls.append((fn, fut))
+        return fut
+
+    def set_teleop_active(self, active: bool) -> None:
+        with self._lock:
+            if active and not self._teleop_active:
+                self._last_target_t = self.clock()   # 刚进入遥操作时不立即触发看门狗
+            self._teleop_active = active
+
+    # ------------------------------------------------------------ 串口线程
+    def step(self) -> ArmSnapshot:
+        now = self.clock()
+        if self._prev_step_t is not None and now > self._prev_step_t:
+            inst = 1.0 / (now - self._prev_step_t)
+            self._rate = inst if self._rate == 0.0 else 0.8 * self._rate + 0.2 * inst
+        self._prev_step_t = now
+
+        if self._take_estop():
+            self._do_estop()
+        elif self._slow_stop_req.is_set():
+            self._slow_stop_req.clear()
+            self._drop_pending()
+            self._slow_stop_axes(range(p.NUM_AXES))
+
+        self._read_state()
+        self._watchdog(now)
+        self._run_calls()
+
+        if not self._take_estop(peek=True):
+            tgt = self._take_pending()
+            if tgt is not None:
+                self._holding = False
+                self._send(tgt)
+        else:
+            self._do_estop()
+
+        self._cycle += 1
+        return self._snapshot(now)
+
+    def run(self, period_s: float, stop: threading.Event, on_snapshot: Callable[[ArmSnapshot], None]) -> None:
+        """按固定周期循环，直到 stop 被置位。"""
+        next_t = time.monotonic()
+        while not stop.is_set():
+            on_snapshot(self.step())
+            next_t += period_s
+            delay = next_t - time.monotonic()
+            if delay > 0:
+                stop.wait(delay)
+            else:
+                next_t = time.monotonic()     # 落后时不追赶，避免连发
+
+    # ------------------------------------------------------------ 内部
+    def _take_estop(self, peek: bool = False) -> bool:
+        if not self._estop_req.is_set():
+            return False
+        if not peek:
+            self._estop_req.clear()
+        return True
+
+    def _do_estop(self) -> None:
+        self._estop_req.clear()
+        self._drop_pending()
+        self.stats["estops"] += 1
+        errors = self.c.estop_all()
+        self._last_sent = [None] * p.NUM_AXES
+        if errors:
+            self._fault_code, self._fault_text = FAULT_ESTOP_PARTIAL, "急停部分失败：" + "；".join(errors)
+
+    def _run_calls(self) -> None:
+        with self._lock:
+            calls, self._calls = self._calls, []
+        for fn, fut in calls:
+            if self._estop_req.is_set():
+                fut.set_exception(RuntimeError("急停请求优先，调用已取消"))
+                continue
+            try:
+                fut.set_result(fn(self.c))
+            except Exception as exc:  # noqa: BLE001
+                fut.set_exception(exc)
+
+    def _drop_pending(self) -> None:
+        with self._lock:
+            self._pending = None
+
+    def _take_pending(self) -> Target | None:
+        with self._lock:
+            tgt, self._pending = self._pending, None
+            return tgt
+
+    def _guard(self, fn, *args, **kwargs):
+        try:
+            out = fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 —— 通信失败只计数，不让循环退出
+            self._errors += 1
+            self.stats["comm_errors"] += 1
+            if self._errors >= self.cfg.max_consecutive_errors:
+                self._fault_code, self._fault_text = FAULT_COMM, f"连续通信失败 {self._errors} 次：{exc}"
+            return None
+        if self._errors:
+            self._errors = 0
+            if self._fault_code == FAULT_COMM:
+                self._fault_code, self._fault_text = FAULT_OK, ""
+        return out
+
+    def _read_state(self) -> None:
+        pos = self._guard(self.c.read_positions)
+        if pos is not None:
+            self._state.cmd_pos = pos
+        enc = self._guard(self.c.read_encoders)
+        if enc is not None:
+            self._state.encoder = enc
+        if self._cycle % self.cfg.slow_every == 0:
+            rs = self._guard(self.c.read_run_state)
+            if rs is not None:
+                self._state.run_state = rs
+            ins = self._guard(self.c.read_inputs)
+            if ins is not None:
+                self._inputs = ins
+
+    def _watchdog(self, now: float) -> None:
+        with self._lock:
+            active, last = self._teleop_active, self._last_target_t
+        if not active or self._holding or now - last <= self.cfg.watchdog_s:
+            return
+        axes = [a for a in range(p.NUM_AXES) if self._state.axis_running(a) or self._last_sent[a] is not None]
+        if not axes:
+            return                                  # 没动过：不发任何指令，也不标记保持
+        self._holding = True
+        self.stats["watchdog_trips"] += 1
+        self._drop_pending()
+        self._slow_stop_axes(axes)
+
+    def _slow_stop_axes(self, axes) -> None:
+        for a in axes:
+            self._guard(self.c.slow_stop, a)
+        self._last_sent = [None] * p.NUM_AXES      # 停下后实际位置未知，下一目标全部重发
+
+    def _velocity(self, tgt: Target, axis: int) -> float:
+        if tgt.max_velocity is not None and tgt.max_velocity[axis] > 0:
+            return float(tgt.max_velocity[axis])
+        return float(self.cfg.default_velocity[axis])
+
+    def _changed_axes(self, tgt: Target) -> list[int]:
+        out = []
+        for a in range(p.NUM_AXES):
+            if not tgt.axis_mask & (1 << a):
+                continue
+            last = self._last_sent[a]
+            if last is None or abs(float(tgt.position[a]) - last) > self.cfg.dedupe_eps:
+                out.append(a)
+        return out
+
+    def _send(self, tgt: Target) -> None:
+        axes = self._changed_axes(tgt)
+        if not axes:
+            return
+        if self.cfg.send_mode == "group":
+            mask = sum(1 << a for a in axes)
+            pos = [float(tgt.position[a]) if mask & (1 << a) else 0.0 for a in range(p.NUM_AXES)]
+            vel = [self._velocity(tgt, a) for a in range(p.NUM_AXES)]
+            resp = self._guard(self.c.group_move, p.GroupCode.ABS_PTP, mask, pos, vel, [0.0] * p.NUM_AXES,
+                               layout=self.cfg.group_layout, check=False)
+            self.stats["axis_commands"] += 1
+            self._record(resp, axes, tgt)
+            return
+        for a in axes:
+            resp = self._guard(self.c.move_abs, a, float(tgt.position[a]), self._velocity(tgt, a), check=False)
+            self.stats["axis_commands"] += 1
+            self._record(resp, [a], tgt)
+
+    def _record(self, resp, axes, tgt: Target) -> None:
+        if resp is None:
+            return
+        if resp.ok:
+            for a in axes:
+                self._last_sent[a] = float(tgt.position[a])
+        else:
+            self.stats["rejected_by_controller"] += 1   # 未记录为已发，下一个目标会重试该轴
+
+    def _snapshot(self, now: float) -> ArmSnapshot:
+        enc_pos = [c * e if e else math.nan for c, e in zip(self._state.encoder, self.cfg.encoder_equiv)]
+        return ArmSnapshot(
+            stamp=now,
+            online=self._fault_code != FAULT_COMM,
+            cmd_pos=list(self._state.cmd_pos),
+            cmd_pulses=[c / e if e else math.nan for c, e in zip(self._state.cmd_pos, self.cfg.pulse_equiv)],
+            enc_pos=enc_pos,
+            encoder_raw=list(self._state.encoder),
+            following_error=[e - c for e, c in zip(enc_pos, self._state.cmd_pos)],
+            axis_running=[self._state.axis_running(a) for a in range(p.NUM_AXES)],
+            group_running=self._state.group_running,
+            run_state_raw=self._state.run_state,
+            inputs_raw=self._inputs,
+            fault_code=self._fault_code,
+            fault_text=self._fault_text,
+            loop_rate_hz=round(self._rate, 2),
+            watchdog_holding=self._holding,
+            last_seq=self._accepted_seq,
+            stats=dict(self.stats),
+        )

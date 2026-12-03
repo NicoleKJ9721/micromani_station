@@ -1,0 +1,20 @@
+from setuptools import setup
+
+package_name = "micromani_drivers"
+
+setup(
+    name=package_name,
+    version="0.1.0",
+    packages=[package_name],
+    data_files=[
+        ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
+        ("share/" + package_name, ["package.xml"]),
+    ],
+    install_requires=["setuptools"],
+    zip_safe=True,
+    maintainer="KJ",
+    maintainer_email="kj@example.invalid",
+    description="MC600 / PGEA 驱动节点（薄壳，逻辑在 micromani_hw.runtime）",
+    license="Proprietary",
+    entry_points={"console_scripts": ["mc600_node = micromani_drivers.mc600_node:main"]},
+)
