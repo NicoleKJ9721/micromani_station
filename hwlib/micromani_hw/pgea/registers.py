@@ -11,6 +11,10 @@ STROKE_MM = {"PGEA-2-10": 10.0, "PGEA-15-10": 10.0, "PGEA-15-26": 26.0, "PGEA-50
              "PGEA-100-26": 26.0, "PGEA-15-40": 40.0, "PGEA-50-40": 40.0, "PGEA-100-40": 40.0}
 
 
+# 0x0303 波特率编码（手册第 40 页新增 6–8 高速档）
+BAUD_CODES = {0: 115200, 1: 57600, 2: 38400, 3: 19200, 4: 9600, 5: 4800, 6: 230400, 7: 460800, 8: 921600}
+
+
 class Reg(enum.IntEnum):
     # 基础控制
     INIT = 0x0100            # 写 1：单向回零；写 0xA5：完全重新标定
@@ -50,6 +54,7 @@ class InitState(enum.IntEnum):
     NOT_INIT = 0
     OK = 1
     RUNNING = 2
+    STROKE_FAULT = 0xFFFF     # 行程标定异常（手册第 39 页）
 
 
 class GripState(enum.IntEnum):
@@ -57,6 +62,7 @@ class GripState(enum.IntEnum):
     ARRIVED = 1
     GRASPED = 2
     DROPPED = 3
+    NOT_INITIALIZED = 0xFFFF  # 初始化未完成（手册第 39 页）
 
 
 ERROR_TEXT = {0: "无", 1: "欠压", 2: "过压", 3: "过流", 4: "过热", 5: "电机断线", 8: "过载",

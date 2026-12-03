@@ -1,8 +1,10 @@
 """MC600 控制器模拟器：用于离线测试协议、探底脚本和上层节点。
 
-不是真实控制器的精确模型。关键未知行为（运动中收到新运动指令时怎么办）做成可配置项：
-  busy_policy = "retarget"  直接改到新目标（理想情况）
-  busy_policy = "reject"    回 0x01“系统正在运行中”，原运动继续（最坏情况）
+不是真实控制器的精确模型。关键未知行为做成可配置项：
+  busy_policy = "retarget" | "reject"         运动中收到新目标：直接改目标 / 回 0x01 拒收
+  group_layout = "dll84" | "doc60" | "none"   0xF3 群组帧接受哪种数据区布局
+  signal_level_repr = "u32" | "float"         参数 7 在固件中的存储表示
+  strict_batch_axis = True                    批量查询要求轴号 0xFF（与 DLL 一致）
 """
 from __future__ import annotations
 
@@ -34,6 +36,10 @@ class SimAxis:
         frac = (now - self.t0) / self.duration
         self.pos = self.start + (self.target - self.start) * frac
 
+    def start_speed(self, vel: float, limit: float, now: float) -> None:
+        """持续速度运动：模拟为以 |vel| 朝软限位方向运动（真机无终点）。"""
+        self.start_move(limit, vel, now)
+
     def start_move(self, target: float, vel: float, now: float) -> None:
         self.update(now)
         self.start = self.pos
@@ -48,6 +54,9 @@ class SimAxis:
         self.duration = 0.0
 
 
+DEFAULT_SIGNAL_LEVEL = 0x07   # 负限位/正限位/原点极性位（模拟一个非零的现场配置）
+
+
 def _default_params() -> list[list[float]]:
     rows = []
     for _ in range(p.NUM_AXES):
@@ -58,6 +67,7 @@ def _default_params() -> list[list[float]]:
         row[p.Para.HOME_SPD] = 1.0
         row[p.Para.ACC] = 50.0
         row[p.Para.PULSE_EQUIV] = 0.0001
+        row[p.Para.SIGNAL_LEVEL] = DEFAULT_SIGNAL_LEVEL
         row[p.Para.ENCODER_EQUIV] = 0.0001
         row[p.Para.SOFT_NEG_LIMIT] = -25.0
         row[p.Para.SOFT_POS_LIMIT] = 25.0
@@ -69,6 +79,10 @@ def _default_params() -> list[list[float]]:
 class MC600Sim:
     codec: str = "m4"                      # "m4" | "legacy"
     busy_policy: str = "retarget"          # "retarget" | "reject"
+    group_layout: str = "dll84"            # "dll84" | "doc60" | "none"
+    signal_level_repr: str = "u32"         # "u32" | "float"
+    strict_batch_axis: bool = True
+    _group_mask: int = 0
     clock: Callable[[], float] = time.monotonic
     axes: list[SimAxis] = field(default_factory=lambda: [SimAxis() for _ in range(p.NUM_AXES)])
     params: list[list[float]] = field(default_factory=_default_params)
@@ -126,7 +140,7 @@ class MC600Sim:
         if sum(data) & 0xFF != cs:
             return p.build_response(cmd, 0, 0x06)
         payload = frame[8:]
-        sub = payload[0] if cmd in (p.Cmd.MANUAL, p.Cmd.SCOPE, p.Cmd.SINE, p.Cmd.SET_OUTPUT) and payload else 0
+        sub = payload[0] if cmd in (p.Cmd.MANUAL, p.Cmd.SCOPE, p.Cmd.SINE, p.Cmd.SET_OUTPUT, p.Cmd.RESET_POS) and payload else 0
         return self._handle(cmd, sub, payload, m4=False)
 
     # ------------------------------------------------------------ 指令处理
@@ -149,20 +163,35 @@ class MC600Sim:
                 axis, para = payload[0], payload[1]
                 if axis >= p.NUM_AXES or para >= 16:
                     return self._resp(cmd, sub, 0x02, m4=m4)
-                return self._resp(cmd, sub, 0, struct.pack("<f", self.params[axis][para]), m4=m4)
+                return self._resp(cmd, sub, 0, self._para_raw(axis, para), m4=m4)
             if cmd == p.Cmd.SET_PARA:
-                if len(payload) == 8:
-                    axis, para, value = struct.unpack("<BBxxf", payload)
-                else:
-                    axis, para, value = struct.unpack("<BBf", payload[:6])
+                if len(payload) != 8:          # DLL 与厂家抓包均为 8 字节（float 前 2 字节对齐填充）
+                    return self._resp(cmd, sub, 0x02, m4=m4)
+                axis, para = payload[0], payload[1]
                 if axis >= p.NUM_AXES or para >= 16:
                     return self._resp(cmd, sub, 0x02, m4=m4)
-                self.params[axis][para] = value
+                self._store_para_raw(axis, para, payload[4:8])
                 return self._resp(cmd, sub, 0, m4=m4)
+            if cmd == p.Cmd.SET_FUNCTION:
+                axis, fun, en, _ = struct.unpack("<BBBB", payload)
+                bit = {p.FunctionType.HARD_LIMIT: p.SIGNAL_LEVEL_HARD_LIMIT_BIT,
+                       p.FunctionType.SOFT_LIMIT: p.SIGNAL_LEVEL_SOFT_LIMIT_BIT,
+                       p.FunctionType.CLOSED_LOOP: p.SIGNAL_LEVEL_CLOSED_LOOP_BIT}.get(fun)
+                if bit is None or axis >= p.NUM_AXES:
+                    return self._resp(cmd, sub, 0x02, m4=m4)
+                level = int(self.params[axis][p.Para.SIGNAL_LEVEL])
+                self.params[axis][p.Para.SIGNAL_LEVEL] = level | bit if en else level & ~bit
+                return self._resp(cmd, sub, 0, m4=m4)
+            if cmd == p.Cmd.GCODE:
+                return self._group(cmd, sub, payload, now, m4=m4)
             if cmd == p.Cmd.MANUAL:
                 return self._manual(cmd, sub, payload, now, m4=m4)
             if cmd == p.Cmd.RESET_POS:
-                _, axis, _, pos = struct.unpack("<BBHf", payload)
+                rsub, axis, _, pos = struct.unpack("<BBHf", payload)
+                if rsub not in (p.ResetPosSub.ABS, p.ResetPosSub.REL):
+                    return self._resp(cmd, sub, 0x07, m4=m4)
+                if rsub == p.ResetPosSub.REL:
+                    pos += self.axes[axis].pos
                 self.axes[axis].stop(now)
                 self.axes[axis].pos = self.axes[axis].start = self.axes[axis].target = pos
                 return self._resp(cmd, sub, 0, m4=m4)
@@ -171,6 +200,48 @@ class MC600Sim:
             return self._resp(cmd, sub, 0x03, m4=m4)
         except (IndexError, struct.error):
             return self._resp(cmd, sub, 0x02, m4=m4)
+
+    # ------------------------------------------------------------ 参数存储（原始 4 字节语义）
+    def _para_raw(self, axis: int, para: int) -> bytes:
+        value = self.params[axis][para]
+        if para in p.U32_PARAS and self.signal_level_repr == "u32":
+            return struct.pack("<I", int(value))
+        return struct.pack("<f", value)
+
+    def _store_para_raw(self, axis: int, para: int, raw: bytes) -> None:
+        if para in p.U32_PARAS and self.signal_level_repr == "u32":
+            self.params[axis][para] = struct.unpack("<I", raw)[0]
+        else:
+            self.params[axis][para] = struct.unpack("<f", raw)[0]
+
+    # ------------------------------------------------------------ 群组帧
+    def _group(self, cmd: int, sub: int, payload: bytes, now: float, *, m4: bool) -> bytes:
+        if self.group_layout == "dll84" and len(payload) == 84:
+            code, mask, _idx, _mode = payload[:4]
+            vals = struct.unpack("<6f6f6f", payload[4:76])
+            pos, vel = vals[0:6], vals[6:12]
+        elif self.group_layout == "doc60" and len(payload) == 60:
+            code, mask = struct.unpack("<HH", payload[:4])
+            vals = struct.unpack("<14f", payload[4:60])
+            pos, vel = vals[0:4] + (0.0, 0.0), vals[4:8] + (0.0, 0.0)
+        else:
+            return self._resp(cmd, sub, 0x03, m4=m4)
+        busy = any(self.axes[i].moving(now) for i in range(p.NUM_AXES) if mask & (1 << i))
+        if busy and self.busy_policy == "reject":
+            return self._resp(cmd, sub, 0x01, m4=m4)
+        self._group_mask = mask
+        for i in range(p.NUM_AXES):
+            if not mask & (1 << i):
+                continue
+            ax = self.axes[i]
+            lo, hi = self.params[i][p.Para.SOFT_NEG_LIMIT], self.params[i][p.Para.SOFT_POS_LIMIT]
+            if code == p.GroupCode.SPEED:
+                ax.start_speed(vel[i], hi if vel[i] >= 0 else lo, now)
+                continue
+            rel = code & 0x80
+            target = (ax.pos + pos[i]) if rel else pos[i]
+            ax.start_move(min(max(target, lo), hi), vel[i], now)
+        return self._resp(cmd, sub, 0, m4=m4)
 
     def _manual(self, cmd: int, sub: int, payload: bytes, now: float, *, m4: bool) -> bytes:
         op, axis, _dir, _, pos, vel, _acc = struct.unpack("<BBbBfff", payload)
@@ -188,9 +259,15 @@ class MC600Sim:
             target = min(max(target, lo), hi)
             ax.start_move(target, vel, now)
             return self._resp(cmd, sub, 0, m4=m4)
-        if op == p.ManualSub.CHANGE_MOTION:
+        if op == p.ManualSub.CHANGE_VEL:
             if ax.moving(now) and vel:
                 ax.start_move(ax.target, vel, now)
+            return self._resp(cmd, sub, 0, m4=m4)
+        if op in (p.ManualSub.SPD_MOVE, p.ManualSub.SPD_MOVE_NO_PARA):
+            v = vel if op == p.ManualSub.SPD_MOVE else self.params[axis][p.Para.HIGH_SPD]
+            lo, hi = self.params[axis][p.Para.SOFT_NEG_LIMIT], self.params[axis][p.Para.SOFT_POS_LIMIT]
+            ax.start_speed(v, hi if v >= 0 else lo, now)
+            self.log.append(f"speed-move axis {axis} sub 0x{op:02X}")
             return self._resp(cmd, sub, 0, m4=m4)
         if op in (p.ManualSub.ESTOP, p.ManualSub.SLOW_STOP, p.ManualSub.PAUSE, p.ManualSub.QUIT):
             ax.stop(now)
@@ -198,7 +275,8 @@ class MC600Sim:
         if op == p.ManualSub.HOME:
             ax.start_move(0.0, vel or self.params[axis][p.Para.HOME_SPD], now)
             return self._resp(cmd, sub, 0, m4=m4)
-        if op in (p.ManualSub.RESUME, p.ManualSub.CANCEL_HOME, p.ManualSub.MOVE_MAN_DIST, p.ManualSub.REL_PARAM):
+        if op in (p.ManualSub.RESUME, p.ManualSub.CANCEL_HOME, p.ManualSub.MOVE_INNER_DIST,
+                  p.ManualSub.REL_NO_PARA, p.ManualSub.ABS_NO_PARA):
             return self._resp(cmd, sub, 0, m4=m4)
         return self._resp(cmd, sub, 0x05, m4=m4)
 
@@ -207,10 +285,15 @@ class MC600Sim:
         return int(round(self.axes[axis].pos / equiv))
 
     def _run_state(self, now: float) -> int:
-        return sum(0x04 << (4 * i) for i, ax in enumerate(self.axes) if ax.moving(now))
+        st = sum(p.RUN_BIT_RUNNING << (4 * i) for i, ax in enumerate(self.axes) if ax.moving(now))
+        if any(self.axes[i].moving(now) for i in range(p.NUM_AXES) if self._group_mask & (1 << i)):
+            st |= p.GROUP_RUNNING_BIT | p.GROUP_CONTROL_BIT
+        return st
 
     def _query(self, axis: int, idx: int) -> bytes:
         now = self.clock()
+        if idx >= 0x80 and idx < 0xE0 and self.strict_batch_axis and axis != p.ALL_AXES:
+            raise IndexError("batch query requires axis 0xFF")
         if idx == p.Query.POS:
             return struct.pack("<f", self.axes[axis].pos)
         if idx == p.Query.SPD:

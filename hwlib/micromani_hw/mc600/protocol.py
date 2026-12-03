@@ -1,8 +1,11 @@
 """MC600 六轴运动控制器串口协议（纯编解码，无 IO）。
 
-依据：Drive「新平台控制sdk」中的《串口通讯格式说明.docx》（旧版帧）与
-《串口通讯格式说明M4版本.docx》（M4 帧）。两种帧格式的数据区结构相同，只是帧头不同；
-控制器实际使用哪一种，需用 tools/mc600_probe.py 在实机上识别。
+依据：Drive「新平台控制sdk」中的《串口通讯格式说明.docx》（旧版帧）、
+《串口通讯格式说明M4版本.docx》（M4 帧），以及评审方对 6 轴 MCC6DLL.dll（2020-01-11）的反编译
+（docs/MCC6DLL_decompile.md，其中引用的厂家抓包原文已与 Drive 原文件逐字核对一致）。
+两种帧格式的数据区结构相同，只是帧头不同；控制器实际使用哪一种，需用 tools/mc600_probe.py 在实机上识别。
+
+文档与 DLL 冲突处一律以 6 轴 DLL 为准，并在实机探底时确认（见 ManualSub 注释）。
 
 所有多字节数据均为小端。浮点为 IEEE754 单精度。
 """
@@ -25,6 +28,7 @@ class Cmd(enum.IntEnum):
     RESET_POS = 0xF8     # 轴位置清零/重置
     SET_OUTPUT = 0xF9    # 置/清输出
     SET_ENCODER = 0xFC   # 设置编码器值
+    SET_FUNCTION = 0xFB  # 功能使能（硬限位/软限位/闭环补偿），见 DLL EnableCompensateFunction
     SAVE_PARA = 0xFE     # 参数保存到 ROM
     SCOPE = 0x81         # 示波器
     MOVE_AND_PULSE = 0x8C  # 触发脉冲运动（M4）
@@ -32,18 +36,59 @@ class Cmd(enum.IntEnum):
 
 
 class ManualSub(enum.IntEnum):
-    MOVE_MAN_DIST = 0x00   # 按轴参数规定距离移动
-    REL_PARAM = 0x01       # 增量移动，速度/加速度用轴参数
-    REL = 0x03             # 增量移动，速度/加速度用下传参数
-    ABS = 0x04             # 绝对移动，速度/加速度用下传参数
-    CHANGE_MOTION = 0x05   # 修改当前运动参数（速度、加速度）
-    ESTOP = 0x80           # 急停
-    SLOW_STOP = 0x81       # 缓停
+    """0xF4 手动操作子指令。命名取自 6 轴 MCC6DLL.dll 常量表（MANOP_*）。
+
+    ⚠️ 两份 Word 文档把 0x05 写成“修改当前运动参数”，但 6 轴 DLL 中 0x05/0x06 是**无终点的持续速度运动**，
+    改速是 0x07。本项目任何地方都不自动发送 0x05/0x06/0x08（见 FORBIDDEN_AUTO_SUBS）。
+    """
+    MOVE_INNER_DIST = 0x00    # 按轴参数“手动距离”移动（SpdDir 给方向）
+    REL_NO_PARA = 0x01        # 增量移动，速度/加速度用轴参数
+    ABS_NO_PARA = 0x02        # 绝对移动，速度/加速度用轴参数
+    REL = 0x03                # 增量移动，速度/加速度用下传参数
+    ABS = 0x04                # 绝对移动，速度/加速度用下传参数
+    SPD_MOVE_NO_PARA = 0x05   # 持续速度运动（内部高速参数，无终点）——文档误写为“改运动参数”
+    SPD_MOVE = 0x06           # 持续速度运动（下传速度/加速度，无终点）
+    CHANGE_VEL = 0x07         # 运动中修改速度/加速度（DLL ChangeMotionPara）
+    SPD_MOVE_WITHIN_TIME = 0x08
+    ABS_SYNC_EXIN = 0x09
+    REL_SYNC_EXIN = 0x0A
+    UPDATE_COMPENSATE = 0x20
+    ESTOP = 0x80              # 急停
+    SLOW_STOP = 0x81          # 缓停
     PAUSE = 0x82
     RESUME = 0x90
-    QUIT = 0x91            # 退出轴运动
-    HOME = 0xA1            # 回零（用下传参数）
+    QUIT = 0x91               # 退出轴运动
+    HOME = 0xA1               # 回零（用下传参数）
     CANCEL_HOME = 0xA2
+
+
+# 无终点运动：只允许在明确的人工操作或速度跟随模式中显式调用，绝不作为默认/兼容路径
+FORBIDDEN_AUTO_SUBS = frozenset({ManualSub.SPD_MOVE_NO_PARA, ManualSub.SPD_MOVE, ManualSub.SPD_MOVE_WITHIN_TIME})
+
+
+class ResetPosSub(enum.IntEnum):
+    ABS = 0x01                # 把位置设为给定值（DLL ResetCoordinate）
+    REL = 0x02
+
+
+class FunctionType(enum.IntEnum):
+    """0xFB 功能使能的 FunType。"""
+    HARD_LIMIT = 1
+    SOFT_LIMIT = 2
+    CLOSED_LOOP = 3
+
+
+class GroupCode(enum.IntEnum):
+    """0xF3 群组运动 GCode（DLL FillGCodeCmndByCmndInfo）。"""
+    ABS_PTP = 0x00            # 六轴各自独立 PTP 绝对运动（同启不同停）
+    REL_PTP = 0x80
+    ABS_LINEAR = 0x01         # 直线插补（同启同停）
+    REL_LINEAR = 0x81
+    SPEED = 0x8A              # 六轴同步速度运动（无终点，需显式停止）
+
+
+GROUP_MODE_NORMAL = 0x30      # 所有在线群组运动固定 0x30（外部同步输入触发为 0xB0）
+ALL_AXES = 0xFF               # 批量查询的轴号（DLL 与 C# 说明“255：所有轴”）
 
 
 class Query(enum.IntEnum):
@@ -88,7 +133,21 @@ class Para(enum.IntEnum):
     SOFT_POS_LIMIT = 15
 
 
+# SIGNAL_LEVEL（参数 7）是 uint32 位掩码（DLL: union{float fVal; uint IVal}，有 SendPara(uint)/ReadPara(uint[]) 重载）
+SIGNAL_LEVEL_NEG_LIMIT_BIT = 1 << 0
+SIGNAL_LEVEL_POS_LIMIT_BIT = 1 << 1
+SIGNAL_LEVEL_HOME_BIT = 1 << 2
+SIGNAL_LEVEL_SOFT_LIMIT_BIT = 1 << 5
 SIGNAL_LEVEL_CLOSED_LOOP_BIT = 1 << 6
+SIGNAL_LEVEL_HARD_LIMIT_BIT = 1 << 7
+U32_PARAS = frozenset({7})      # 按 uint32 读写的参数号
+
+# 运行状态（0xF6/0x0B）位定义：每轴 4 位
+RUN_BIT_SEG_TOGGLE = 0x01     # 每段插补完成后翻转——不是“运行中”，不能用来判断运动
+RUN_BIT_DELAY_TOGGLE = 0x02
+RUN_BIT_RUNNING = 0x04
+GROUP_RUNNING_BIT = 0x04000000
+GROUP_CONTROL_BIT = 0x10000000
 
 # 回传执行结果（M4 文档错误码表；旧版文档为其子集）
 STATUS_TEXT = {
@@ -156,8 +215,31 @@ def pack_set_para_packed(axis: int, para: int, value: float) -> bytes:
     return struct.pack("<BBf", axis, para, value)
 
 
-def pack_reset_pos(axis: int, pos: float = 0.0) -> bytes:
-    return struct.pack("<BBHf", 0, axis, 0, pos)
+def pack_set_para_u32(axis: int, para: int, value: int) -> bytes:
+    """SendPara(byte, byte, uint)：同一 8 字节结构，+4 偏移写 uint32。"""
+    return struct.pack("<BBxxI", axis, para, value & 0xFFFFFFFF)
+
+
+def pack_reset_pos(axis: int, pos: float = 0.0, sub: int = ResetPosSub.ABS) -> bytes:
+    """stMcCmnd_ResetPosTyp：SubCmnd(1=绝对,2=相对), AxisID, dummy, float Pos。"""
+    return struct.pack("<BBHf", sub, axis, 0, pos)
+
+
+def pack_enable_function(axis: int, fun_type: int, enabled: bool) -> bytes:
+    """stMcCmnd_EnableSomeFunctionTyp：AxisId, FunType, bEnOrNot, dummy。"""
+    return struct.pack("<BBBB", axis, fun_type, 1 if enabled else 0, 0)
+
+
+def pack_group(code: int, axis_mask: int, pos: list[float] | tuple[float, ...], vel: list[float] | tuple[float, ...],
+               acc: list[float] | tuple[float, ...], mode: int = GROUP_MODE_NORMAL) -> bytes:
+    """6 轴 DLL 的 stGCodeCmmndTyp（84 字节）：GCode, AxisEn, CmndIndx=0, CmndMode, pos6, vel6, acc6, Radius, Delay。"""
+    if not (len(pos) == len(vel) == len(acc) == NUM_AXES):
+        raise ValueError("pos/vel/acc 必须各 6 个")
+    return struct.pack("<BBBB6f6f6fff", code, axis_mask & 0x3F, 0, mode, *pos, *vel, *acc, 0.0, 0.0)
+
+
+GROUP_LAYOUT_DLL84 = "dll84"   # 6 轴 DLL 结构（评审反编译）
+GROUP_LAYOUT_DOC60 = "doc60"   # Word 文档中的 4 轴结构（uint16 IntrpltType, uint16 AxisEn, 14 float）
 
 
 def pack_set_output(index: int, on: bool) -> bytes:
@@ -303,8 +385,27 @@ def req_save_para() -> Request:
     return Request(Cmd.SAVE_PARA, 0, b"")
 
 
-def req_reset_pos(axis: int, pos: float = 0.0) -> Request:
-    return Request(Cmd.RESET_POS, 0, pack_reset_pos(axis, pos))
+def req_set_para_u32(axis: int, para: int, value: int) -> Request:
+    return Request(Cmd.SET_PARA, 0, pack_set_para_u32(axis, para, value))
+
+
+def req_reset_pos(axis: int, pos: float = 0.0, sub: int = ResetPosSub.ABS) -> Request:
+    return Request(Cmd.RESET_POS, sub, pack_reset_pos(axis, pos, sub))
+
+
+def req_enable_function(axis: int, fun_type: int, enabled: bool) -> Request:
+    # M4 帧的 subCmndNo 对 0xFB 无文档说明；按 M4 文档“无子指令的指令写 0”的惯例填 0（待实机确认）
+    return Request(Cmd.SET_FUNCTION, 0, pack_enable_function(axis, fun_type, enabled))
+
+
+def req_group(code: int, axis_mask: int, pos, vel, acc, *, layout: str = GROUP_LAYOUT_DLL84) -> Request:
+    if layout == GROUP_LAYOUT_DLL84:
+        return Request(Cmd.GCODE, 0, pack_group(code, axis_mask, pos, vel, acc))
+    if layout == GROUP_LAYOUT_DOC60:
+        if axis_mask & 0x30:
+            raise ValueError("doc60 布局只有 X/Y/Z/T 四轴")
+        return Request(Cmd.GCODE, 0, pack_gcode(code, axis_mask & 0x0F, tuple(pos[:4]), tuple(vel[:4]), tuple(acc[:4])))
+    raise ValueError(f"unknown group layout {layout}")
 
 
 def req_set_encoder(axis: int, value: int) -> Request:

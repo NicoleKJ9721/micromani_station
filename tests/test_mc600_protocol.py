@@ -97,3 +97,65 @@ def test_ack_response_and_errors():
 def test_set_para_layouts():
     assert len(p.pack_set_para(0, 5, 0.001)) == 8
     assert len(p.pack_set_para_packed(0, 5, 0.001)) == 6
+
+
+# ------------------------------------------------------------ 厂家抓包原文（Drive「DLL数据样例_C#定义结构体样例.txt」，已逐字核对）
+@pytest.mark.parametrize("raw", [
+    "AA 06 00 F9 16 F6 06 1A 00 00",                                              # 查询 X 位置
+    "AA 14 00 EB 0A F4 14 01 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00",    # X 正向（手动距离）
+    "AA 14 00 EB 09 F4 14 02 00 00 FF 00 00 00 00 00 00 00 00 00 00 00 00 00",    # X 负向
+    "AA 0C 00 F3 0A F2 0C 09 00 04 FF 00 00 00 00 00",                            # 修改 X 手动距离参数（8 字节数据区）
+])
+def test_vendor_capture_frames(raw):
+    frame = hx(raw)
+    req = p.Request(frame[5], 0, frame[8:])
+    assert p.LegacyCodec().encode(req, cmd_no=frame[7]) == frame
+
+
+def test_vendor_capture_manual_fields():
+    plus = p.LegacyCodec().encode(p.req_manual(p.ManualSub.MOVE_INNER_DIST, 0, spd_dir=1), cmd_no=0x01)
+    minus = p.LegacyCodec().encode(p.req_manual(p.ManualSub.MOVE_INNER_DIST, 0, spd_dir=-1), cmd_no=0x02)
+    assert plus == hx("AA 14 00 EB 0A F4 14 01 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00")
+    assert minus == hx("AA 14 00 EB 09 F4 14 02 00 00 FF 00 00 00 00 00 00 00 00 00 00 00 00 00")
+    assert p.LegacyCodec().encode(p.req_query(0, p.Query.POS), cmd_no=0x1A) == hx("AA 06 00 F9 16 F6 06 1A 00 00")
+
+
+# ------------------------------------------------------------ 评审方反编译生成的黄金样本（docs/MCC6DLL_decompile.md §3.2）
+GROUP_ARGS = dict(code=p.GroupCode.ABS_PTP, axis_mask=0x09, pos=[1.5, 0, 0, -2.0, 0, 0],
+                  vel=[10, 0, 0, 5, 0, 0], acc=[50, 0, 0, 20, 0, 0])
+GROUP_BODY = ("00 09 00 30 00 00 C0 3F 00 00 00 00 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 00 "
+              "00 00 20 41 00 00 00 00 00 00 00 00 00 00 A0 40 00 00 00 00 00 00 00 00 00 00 48 42 "
+              "00 00 00 00 00 00 00 00 00 00 A0 41 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+
+
+def test_golden_group_frame():
+    req = p.req_group(**GROUP_ARGS)
+    assert len(req.payload) == 84
+    assert p.LegacyCodec().encode(req, cmd_no=1) == hx("AA 58 00 A7 F0 F3 58 01 " + GROUP_BODY)
+    assert p.M4Codec().encode(req) == hx("AA 55 EA 00 F3 00 54 00 " + GROUP_BODY)
+
+
+def test_golden_set_para_u32():
+    req = p.req_set_para_u32(2, p.Para.SIGNAL_LEVEL, 0x47)
+    assert p.LegacyCodec().encode(req, cmd_no=5) == hx("AA 0C 00 F3 53 F2 0C 05 02 07 00 00 47 00 00 00")
+    assert p.M4Codec().encode(req) == hx("AA 55 49 00 F2 00 08 00 02 07 00 00 47 00 00 00")
+
+
+def test_golden_enable_function():
+    req = p.req_enable_function(2, p.FunctionType.CLOSED_LOOP, True)
+    assert p.LegacyCodec().encode(req, cmd_no=6) == hx("AA 08 00 F7 0F FB 08 06 02 03 01 00")
+    # M4 帧 subCmndNo：评审样本填 0x03（FunType），本实现按 M4 文档惯例填 0x00 —— 两者都待实机确认
+    assert p.M4Codec().encode(req) == hx("AA 55 04 00 FB 00 04 00 02 03 01 00")
+
+
+def test_golden_change_velocity():
+    req = p.req_manual(p.ManualSub.CHANGE_VEL, 0, 0.0, 25.0, 100.0)
+    assert p.LegacyCodec().encode(req, cmd_no=3) == hx("AA 14 00 EB 25 F4 14 03 07 00 00 00 00 00 00 00 00 00 C8 41 00 00 C8 42")
+    assert p.M4Codec().encode(req) == hx("AA 55 24 00 F4 07 10 00 07 00 00 00 00 00 00 00 00 00 C8 41 00 00 C8 42")
+
+
+def test_reset_pos_and_forbidden_subs():
+    assert p.pack_reset_pos(1, 0.0)[0] == 0x01
+    assert p.pack_reset_pos(1, 0.0, p.ResetPosSub.REL)[0] == 0x02
+    assert p.ManualSub.CHANGE_VEL == 0x07
+    assert {0x05, 0x06} <= {int(x) for x in p.FORBIDDEN_AUTO_SUBS}

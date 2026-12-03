@@ -21,6 +21,10 @@ class GripperDisabledError(RuntimeError):
     pass
 
 
+class GripperConfigError(RuntimeError):
+    """电爪配置不允许 Modbus 运动控制（例如 IO 模式已打开）或行程标定异常。"""
+
+
 @dataclass
 class GripperState:
     init_state: int
@@ -43,6 +47,19 @@ class GripperState:
     @property
     def grasped(self) -> bool:
         return self.grip_state == GripState.GRASPED
+
+    @property
+    def initialized(self) -> bool:
+        return self.init_state == InitState.OK and self.grip_state != GripState.NOT_INITIALIZED
+
+    @property
+    def stroke_fault(self) -> bool:
+        return self.init_state == InitState.STROKE_FAULT
+
+    @property
+    def settled(self) -> bool:
+        """已停止运动（到位 / 夹住 / 掉落）。未初始化时为 False。"""
+        return self.grip_state in (GripState.ARRIVED, GripState.GRASPED, GripState.DROPPED)
 
 
 class PGEAGripper:
@@ -88,14 +105,29 @@ class PGEAGripper:
         self._transact(modbus.write_multiple(self.slave, addr, values))
 
     # ------------------------------------------------------------ 初始化 / 使能
+    def preflight(self) -> dict:
+        """运动前检查：IO 模式必须关闭（否则 Modbus 运动被禁止）；不自动改写夹爪 Flash 配置。"""
+        io_mode = self.read(Reg.IO_MODE)[0]
+        init_state = self.read(Reg.INIT_STATE)[0]
+        info = {"io_mode": io_mode, "init_state": init_state}
+        if io_mode != 0:
+            raise GripperConfigError(f"IO 模式已打开（0x0402={io_mode}），Modbus 运动控制被禁止；请人工确认后关闭并保存")
+        if init_state == InitState.STROKE_FAULT:
+            raise GripperConfigError("行程标定异常（0x0200=0xFFFF），需人工检查指尖后做完全初始化（0xA5）")
+        return info
+
     def initialize(self, *, full_calibration: bool = False, wait_s: float = 5.0) -> bool:
         self._require_enabled()
+        self.preflight()
         self.write(Reg.INIT, 0xA5 if full_calibration else 0x01)
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
-            if self.read(Reg.INIT_STATE)[0] == InitState.OK:
+            state = self.read(Reg.INIT_STATE)[0]
+            if state == InitState.OK:
                 self._last_cmd = None
                 return True
+            if state == InitState.STROKE_FAULT:
+                raise GripperConfigError("初始化结果：行程标定异常（0xFFFF）")
             time.sleep(0.05)
         return False
 

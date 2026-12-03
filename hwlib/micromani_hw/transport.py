@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import threading
 import time
 from typing import Callable, Protocol
 
@@ -22,7 +21,10 @@ class Transport(Protocol):
 
 
 class SerialTransport:
-    """pyserial 封装。默认 115200 8N1（MC600 与 PGEA 出厂设置均为此值）。"""
+    """pyserial 封装。默认 115200 8N1（MC600 与 PGEA 出厂设置均为此值）。
+
+    本类不加锁：事务（清缓冲→写→读）的互斥由协议客户端负责，一个端口只能挂一个客户端。
+    """
 
     def __init__(self, port: str, baudrate: int = 115200, *, bytesize: int = 8,
                  parity: str = "N", stopbits: int = 1) -> None:
@@ -31,12 +33,10 @@ class SerialTransport:
         self.port = port
         self._ser = serial.Serial(port=port, baudrate=baudrate, bytesize=bytesize,
                                   parity=parity, stopbits=stopbits, timeout=0)
-        self._lock = threading.Lock()
 
     def write(self, data: bytes) -> None:
-        with self._lock:
-            self._ser.write(data)
-            self._ser.flush()
+        self._ser.write(data)
+        self._ser.flush()
 
     def read_exact(self, n: int, timeout_s: float) -> bytes:
         deadline = time.monotonic() + timeout_s

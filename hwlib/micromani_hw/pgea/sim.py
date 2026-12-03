@@ -31,7 +31,7 @@ class PGEASim:
     def __post_init__(self) -> None:
         defaults = {Reg.FORCE: 20, Reg.POSITION: 1000, Reg.SPEED: 50, Reg.INIT_STATE: 0,
                     Reg.GRIP_STATE: 0, Reg.ERROR: 0, Reg.SYSTEM_ENABLE: 1, Reg.DEVICE_ID: self.slave,
-                    Reg.BAUD: 0, Reg.UNIT: 0, Reg.AUTO_INIT: 0, Reg.BUS_VOLTAGE: 240}
+                    Reg.BAUD: 0, Reg.UNIT: 0, Reg.AUTO_INIT: 0, Reg.BUS_VOLTAGE: 240, Reg.IO_MODE: 0}
         for k, v in defaults.items():
             self.regs.setdefault(int(k), v)
         self._t_last = self.clock()
@@ -47,8 +47,10 @@ class PGEASim:
                 self._init_done_at = None
             else:
                 self.regs[Reg.INIT_STATE] = 2
-        enabled = self.regs[Reg.SYSTEM_ENABLE] == 1
+        enabled = self.regs[Reg.SYSTEM_ENABLE] == 1 and self.regs[Reg.IO_MODE] == 0
         stalled = False
+        if self.regs[Reg.INIT_STATE] != 1:
+            self.regs[Reg.GRIP_STATE] = 0xFFFF
         if enabled and self.regs[Reg.INIT_STATE] == 1:
             speed = self.full_speed_permille_per_s * self.regs[Reg.SPEED] / 100.0
             limit = self._target
@@ -131,14 +133,14 @@ class PGEASim:
 
     def _write(self, addr: int, value: int) -> None:
         if addr == Reg.INIT:
-            if value in (0x01, 0xA5) and self.regs[Reg.SYSTEM_ENABLE] == 1:
+            if value in (0x01, 0xA5) and self.regs[Reg.SYSTEM_ENABLE] == 1 and self.regs[Reg.IO_MODE] == 0:
                 self._init_done_at = self.clock() + 0.3
                 self.regs[Reg.INIT_STATE] = 2
                 self._pos = self._target = 1000.0
             return
         if addr == Reg.POSITION:
             self.regs[addr] = min(value, 1000)
-            if self.regs[Reg.SYSTEM_ENABLE] == 1:
+            if self.regs[Reg.SYSTEM_ENABLE] == 1 and self.regs[Reg.IO_MODE] == 0:
                 self._target = float(self.regs[addr])
             return
         if addr == Reg.CLEAR_ERROR and value == 1:

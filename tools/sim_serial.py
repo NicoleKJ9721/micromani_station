@@ -29,13 +29,17 @@ def main() -> int:
     ap.add_argument("--codec", choices=["m4", "legacy"], default="m4")
     ap.add_argument("--busy-policy", choices=["retarget", "reject"], default="retarget",
                     help="MC600 运动中收到新运动指令时的行为（真机待实测）")
+    ap.add_argument("--group-layout", choices=["dll84", "doc60", "none"], default="dll84",
+                    help="MC600：0xF3 群组帧接受的布局（真机待实测）")
+    ap.add_argument("--signal-level-repr", choices=["u32", "float"], default="u32")
     ap.add_argument("--object-width", type=int, default=None, help="PGEA：模拟夹到物体的位置（‰）")
     ap.add_argument("--slave", type=int, default=1)
     ap.add_argument("--latency-ms", type=float, default=1.0, help="每次回包前的模拟处理延迟")
     ap.add_argument("--link", default=None, help="额外创建一个固定路径的符号链接")
     args = ap.parse_args()
 
-    sim = (MC600Sim(codec=args.codec, busy_policy=args.busy_policy) if args.device == "mc600"
+    sim = (MC600Sim(codec=args.codec, busy_policy=args.busy_policy, group_layout=args.group_layout,
+                    signal_level_repr=args.signal_level_repr) if args.device == "mc600"
            else PGEASim(slave=args.slave, object_width_permille=args.object_width))
 
     master, slave = os.openpty()

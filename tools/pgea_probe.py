@@ -20,7 +20,7 @@ import time
 
 from _probe_common import Report, bench, confirm
 
-from micromani_hw.pgea import PGEAGripper, modbus
+from micromani_hw.pgea import GripperConfigError, PGEAGripper, modbus
 from micromani_hw.pgea.registers import ERROR_TEXT, PROBE_BLOCKS, Reg
 from micromani_hw.transport import SerialTransport, TransportTimeout
 
@@ -51,14 +51,28 @@ def dump_registers(g: PGEAGripper) -> dict:
     return out
 
 
-def trace_until_settled(g: PGEAGripper, timeout_s: float) -> list[dict]:
-    rows = []
+def trace_until_settled(g: PGEAGripper, target: int, timeout_s: float, tol: int = 5,
+                        min_obs_s: float = 0.15) -> list[dict]:
+    """记录到动作结束。
+
+    修复 B-05 竞态：刚下发新目标的头几十毫秒里 grip_state 可能仍是上一个动作的“到位”，
+    因此必须先观测到“运动中”或“位置偏离目标”，或者已在目标附近停稳超过最短观测时间，才算结束。
+    """
+    rows: list[dict] = []
     t0 = time.monotonic()
+    seen_motion = False
     while time.monotonic() - t0 < timeout_s:
         st = g.read_state()
-        rows.append({"t": round(time.monotonic() - t0, 3), "pos": st.position_permille, "grip": st.grip_state,
+        el = time.monotonic() - t0
+        rows.append({"t": round(el, 3), "pos": st.position_permille, "grip": st.grip_state,
                      "current": st.current_raw, "temp": st.temperature_raw, "err": st.error_code})
-        if st.grip_state != 0 and len(rows) > 2:
+        if not st.initialized:
+            rows[-1]["note"] = "未初始化"
+            break
+        near = abs(st.position_permille - target) <= tol
+        if st.grip_state == 0 or not near:
+            seen_motion = True
+        if st.settled and el >= min_obs_s and (seen_motion or near):
             break
         time.sleep(0.02)
     return rows
@@ -96,7 +110,16 @@ def main() -> int:
                     else f"以下寄存器块读取失败，需向大寰确认 2-10 寄存器表：{missing}")
 
         st = g.read_state()
-        rep.section("当前状态", {**st.__dict__, "error_text": ERROR_TEXT.get(st.error_code)})
+        rep.section("当前状态", {**st.__dict__, "error_text": ERROR_TEXT.get(st.error_code),
+                             "initialized": st.initialized, "stroke_fault": st.stroke_fault})
+        try:
+            rep.section("运动前检查", g.preflight())
+            rep.verdict("运动前检查", "IO 模式关闭、无行程标定异常 ✓")
+        except GripperConfigError as exc:
+            rep.verdict("运动前检查", f"✗ {exc}")
+            if args.allow_motion:
+                print("运动前检查未通过，跳过运动测试")
+                args.allow_motion = False
         timing = {"read_state(0x0200×6 + 温度)": bench(g.read_state, args.samples),
                   "read_state(不含温度)": bench(lambda: g.read_state(with_temperature=False), args.samples)}
         rep.section("通信计时", timing)
@@ -109,11 +132,11 @@ def main() -> int:
                 if g.read_state().init_state != 1:
                     rep.section("1. 初始化", {"ok": g.initialize(wait_s=5.0)})
                 g.move_to(1000, args.force, 100)
-                trace_until_settled(g, 3.0)
+                trace_until_settled(g, 1000, 3.0)
                 g.move_to(0, args.force, 50)
-                close_trace = trace_until_settled(g, 5.0)
+                close_trace = trace_until_settled(g, 0, 5.0)
                 g.move_to(1000, args.force, 50)
-                open_trace = trace_until_settled(g, 5.0)
+                open_trace = trace_until_settled(g, 1000, 5.0)
                 rep.section("2. 开合曲线", {"close": close_trace, "open": open_trace})
                 rep.verdict("开合", f"闭合 {close_trace[-1]['t']} s / 张开 {open_trace[-1]['t']} s，"
                             f"末态夹持状态 {close_trace[-1]['grip']}")
@@ -130,7 +153,7 @@ def main() -> int:
                 rep.verdict("断使能", "失能期间电爪不响应位置指令 ✓" if still
                             else "失能期间写位置仍会运动 ✗（需依赖本端锁存，或改用其他寄存器）")
                 g.move_to(1000, args.force, 100, force_resend=True)
-                trace_until_settled(g, 3.0)
+                trace_until_settled(g, 1000, 3.0)
 
                 # 4. 扳机映射模拟：30 Hz 下发 0→1→0 的平滑开合
                 sent = skipped = 0

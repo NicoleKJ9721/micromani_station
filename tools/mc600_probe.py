@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """MC600 硬件探底脚本。
 
-默认只读：识别帧格式、读 CPU ID / 位置 / 编码器 / 全部轴参数、测通信频率。
-加 --allow-motion 后，对指定的单个轴做小行程运动测试（默认 0.05 个控制器单位）：
+默认只读：识别帧格式、读 CPU ID / 位置 / 编码器 / 全部轴参数（含 SIGNAL_LEVEL 表示方式）、测通信频率。
+加 --allow-motion 后，对指定的单个轴做小行程运动测试：
   1. 单次绝对运动：编码器是否跟随、编码器当量是否与参数一致
   2. 运动中改目标：决定“与旧平台一致的增量跟随”能否直接实现（头号风险）
-  3. 运动中改速度（手动子指令 0x05）
-  4. 按 30/50/100 Hz 连续下发目标并回读位置：可达频率、被拒次数、跟随滞后
-任何异常或 Ctrl-C 都会对该轴急停。
+  3. 按 30/50/100 Hz 连续下发目标并回读位置：可达频率、被拒次数、跟随滞后
+可选（需显式开启，且仅限直线轴）：
+  --test-change-speed   运动中改速度（0xF4/0x07；绝不使用 0x05/0x06，它们在 6 轴 DLL 中是无终点速度运动）
+  --test-group-frame    识别固件接受的 0xF3 群组帧布局（dll84 / doc60），各做一次极小相对位移再退回
+
+限程：按轴类型（直线 / 转台 / ±8° 偏转台）设上限，并用控制器软限位参数二次校验；越界直接拒绝。
+任何异常或 Ctrl-C 都会对该轴急停。轴类型按 docs/坐标与轴序契约.md 的默认对应（X/Y/Z 直线，A/B 转台，C 偏转台），
+硬件接线核对后如有不同用 --axis-kind 指定。
 
 示例：
   python tools/mc600_probe.py --port /dev/ttyUSB0
-  python tools/mc600_probe.py --port /dev/ttyUSB0 --allow-motion --axis 0 --dist 0.05
+  python tools/mc600_probe.py --port /dev/ttyUSB0 --allow-motion --axis 0
 """
 from __future__ import annotations
 
@@ -25,6 +30,22 @@ from _probe_common import Report, bench, confirm
 from micromani_hw.mc600 import MC600Client, detect_codec
 from micromani_hw.mc600 import protocol as p
 from micromani_hw.transport import SerialTransport
+
+
+DEFAULT_AXIS_KIND = ("linear", "linear", "linear", "rotary", "rotary", "tilt")
+KIND_DEFAULT_DIST = {"linear": 0.05, "rotary": 0.2, "tilt": 0.1}   # 控制器单位（直线按 mm、旋转按度设计）
+KIND_MAX_DIST = {"linear": 0.5, "rotary": 1.0, "tilt": 0.2}
+
+
+def check_travel(start: float, dist: float, params: dict, axis_name: str) -> str | None:
+    """测试区间 [start, start+dist] 必须在控制器软限位内（软限位都为 0 视为未设置，只靠类型上限）。"""
+    lo, hi = params[axis_name].get("SOFT_NEG_LIMIT"), params[axis_name].get("SOFT_POS_LIMIT")
+    if lo is None or hi is None or (lo == 0 and hi == 0):
+        return None
+    for x in (start, start + dist):
+        if not lo <= x <= hi:
+            return f"测试区间 [{start:.4f}, {start + dist:.4f}] 超出软限位 [{lo}, {hi}]"
+    return None
 
 
 def wait_done(c: MC600Client, axis: int, timeout_s: float, trace: list | None = None) -> bool:
@@ -87,13 +108,43 @@ def change_speed_test(c: MC600Client, axis: int, start: float, dist: float) -> d
     t0 = time.monotonic()
     c.move_abs(axis, start + dist, vel)
     time.sleep(0.2)
-    resp = c.change_motion(axis, vel * 3.0, check=False)
+    resp = c.change_velocity(axis, vel * 3.0, check=False)    # 0xF4/0x07
     done = wait_done(c, axis, timeout_s=4.0)
+    if not done:
+        c.estop(axis)
     elapsed = time.monotonic() - t0
     # 不改速约 1.0 s；改速生效约 0.2 + 0.8/3 ≈ 0.47 s
     effective = resp.ok and elapsed < 0.8
     return {"response": resp.describe(), "elapsed_s": round(elapsed, 3), "done": done,
-            "verdict": "运动中改速度生效" if effective else ("回包成功但耗时未缩短" if resp.ok else "不支持/被拒")}
+            "verdict": "运动中改速度(0x07)生效" if effective else ("回包成功但耗时未缩短" if resp.ok else "不支持/被拒")}
+
+
+def group_frame_test(c: MC600Client, axis: int, start: float, dist: float) -> dict:
+    """依次用两种布局发一次极小相对 PTP，按回包状态与位置变化判定固件支持哪种。"""
+    results = {}
+    vel6 = [0.0] * p.NUM_AXES
+    vel6[axis] = abs(dist) / 0.5
+    for layout in (p.GROUP_LAYOUT_DLL84, p.GROUP_LAYOUT_DOC60):
+        if layout == p.GROUP_LAYOUT_DOC60 and axis >= 4:
+            results[layout] = "跳过（doc60 只有 4 轴）"
+            continue
+        dist6 = [0.0] * p.NUM_AXES
+        dist6[axis] = dist
+        before = c.read_positions()[axis]
+        resp = c.group_move(p.GroupCode.REL_PTP, 1 << axis, dist6, vel6, [0.0] * p.NUM_AXES,
+                            layout=layout, check=False)
+        moved = None
+        if resp.ok:
+            if not wait_done(c, axis, timeout_s=3.0):
+                c.estop(axis)
+            moved = c.read_positions()[axis] - before
+            c.move_abs(axis, start, vel6[axis])
+            wait_done(c, axis, 3.0)
+        ok = resp.ok and moved is not None and abs(moved - dist) <= max(1e-4, 0.05 * abs(dist))
+        results[layout] = {"response": resp.describe(), "moved": moved, "accepted": ok}
+    accepted = [k for k, v in results.items() if isinstance(v, dict) and v["accepted"]]
+    results["verdict"] = f"固件接受的群组帧布局：{accepted}" if accepted else "两种布局均未生效，群组帧暂不可用"
+    return results
 
 
 def stream_test(c: MC600Client, axis: int, start: float, amp: float, hz: float, seconds: float = 2.0) -> dict:
@@ -138,8 +189,11 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="报告 JSON 路径（默认 reports/mc600_probe_时间.json）")
     ap.add_argument("--allow-motion", action="store_true", help="允许运动测试（会让轴移动）")
     ap.add_argument("--axis", type=int, default=0, help="运动测试轴 0–5 = X Y Z A B C")
-    ap.add_argument("--dist", type=float, default=0.05, help="运动测试行程（控制器单位，默认 0.05）")
-    ap.add_argument("--max-dist", type=float, default=1.0, help="行程安全上限")
+    ap.add_argument("--axis-kind", choices=["linear", "rotary", "tilt"], default=None,
+                    help="测试轴类型（默认按 X/Y/Z=直线、A/B=转台、C=偏转台）")
+    ap.add_argument("--dist", type=float, default=None, help="运动测试行程（控制器单位；默认按轴类型取 0.05/0.2/0.1）")
+    ap.add_argument("--test-change-speed", action="store_true", help="测试运动中改速度（0x07，仅直线轴）")
+    ap.add_argument("--test-group-frame", action="store_true", help="识别 0xF3 群组帧布局（仅直线轴）")
     ap.add_argument("--stream-hz", default="30,50,100")
     ap.add_argument("--yes", action="store_true", help="跳过运动确认（仅用于模拟器/自动测试）")
     args = ap.parse_args()
@@ -163,6 +217,15 @@ def main() -> int:
 
         params, errors = c.dump_params()
         rep.section("轴参数", params)
+        sig = {}
+        for ax, name in enumerate(p.AXIS_NAMES):
+            try:
+                val, rep_kind = c.read_signal_level(ax)
+                sig[name] = {"value": hex(val), "repr": rep_kind,
+                             "closed_loop": bool(val & p.SIGNAL_LEVEL_CLOSED_LOOP_BIT)}
+            except Exception as exc:  # noqa: BLE001
+                sig[name] = {"error": str(exc)}
+        rep.section("SIGNAL_LEVEL（参数 7，只读）", sig)
         if errors:
             rep.section("参数读取错误", errors)
 
@@ -178,31 +241,50 @@ def main() -> int:
 
         if args.allow_motion:
             axis = args.axis
-            if not 0 <= axis < p.NUM_AXES or abs(args.dist) > args.max_dist:
-                print("轴号或行程超出安全范围", file=sys.stderr)
+            if not 0 <= axis < p.NUM_AXES:
+                print("轴号超出范围", file=sys.stderr)
+                return 2
+            kind = args.axis_kind or DEFAULT_AXIS_KIND[axis]
+            dist = KIND_DEFAULT_DIST[kind] if args.dist is None else args.dist
+            if abs(dist) > KIND_MAX_DIST[kind]:
+                print(f"{kind} 轴测试行程上限 {KIND_MAX_DIST[kind]}，拒绝 {dist}", file=sys.stderr)
+                return 2
+            if (args.test_change_speed or args.test_group_frame) and kind != "linear":
+                print("改速 / 群组帧测试只允许在直线轴上进行", file=sys.stderr)
                 return 2
             start = st.cmd_pos[axis]
-            if not confirm(f"将对 {p.AXIS_NAMES[axis]} 轴（当前 {start:.6f}）做 ±{args.dist} 范围内的运动测试，"
+            problem = check_travel(start, dist, params, p.AXIS_NAMES[axis])
+            if problem:
+                print(problem, file=sys.stderr)
+                return 2
+            rep.data["motion_test"] = {"axis": p.AXIS_NAMES[axis], "kind": kind, "dist": dist}
+            if not confirm(f"将对 {p.AXIS_NAMES[axis]} 轴（{kind}，当前 {start:.6f}）做 [0, {dist}] 范围内的运动测试，"
                            f"请确认机构周围无干涉、急停可用。", args.yes):
                 rep.save()
                 return 1
             enc_equiv = params[p.AXIS_NAMES[axis]].get("ENCODER_EQUIV") or 0.0
             try:
-                vel = abs(args.dist) / 0.5
-                rep.section("1. 单次运动与编码器", single_move(c, axis, start, args.dist, vel, enc_equiv))
+                vel = abs(dist) / 0.5
+                rep.section("1. 单次运动与编码器", single_move(c, axis, start, dist, vel, enc_equiv))
                 c.move_abs(axis, start, vel); wait_done(c, axis, 5.0)  # noqa: E702
-                r = retarget_test(c, axis, start, args.dist)
+                r = retarget_test(c, axis, start, dist)
                 rep.section("2. 运动中改目标", r)
                 rep.verdict("运动中改目标", r["verdict"])
                 c.move_abs(axis, start, vel); wait_done(c, axis, 5.0)  # noqa: E702
-                s = change_speed_test(c, axis, start, args.dist)
-                rep.section("3. 运动中改速度", s)
-                rep.verdict("运动中改速度", s["verdict"])
-                c.move_abs(axis, start, vel); wait_done(c, axis, 5.0)  # noqa: E702
-                streams = [stream_test(c, axis, start, args.dist, float(h)) for h in args.stream_hz.split(",")]
-                rep.section("4. 连续下发目标", streams)
+                streams = [stream_test(c, axis, start, dist, float(h)) for h in args.stream_hz.split(",")]
+                rep.section("3. 连续下发目标", streams)
                 ok_rates = [s["achieved_hz"] for s in streams if set(s["statuses"]) == {"0x00"}]
                 rep.verdict("连续跟随", f"无拒收时最高可达 {max(ok_rates)} Hz" if ok_rates else "各频率下都有拒收，见报告")
+                if args.test_change_speed:
+                    c.move_abs(axis, start, vel); wait_done(c, axis, 5.0)  # noqa: E702
+                    cs = change_speed_test(c, axis, start, dist)
+                    rep.section("4. 运动中改速度（0x07）", cs)
+                    rep.verdict("运动中改速度", cs["verdict"])
+                if args.test_group_frame:
+                    c.move_abs(axis, start, vel); wait_done(c, axis, 5.0)  # noqa: E702
+                    gf = group_frame_test(c, axis, start, dist)
+                    rep.section("5. 群组帧布局识别", gf)
+                    rep.verdict("群组帧布局", gf["verdict"])
             except BaseException:
                 c.estop(axis)
                 raise

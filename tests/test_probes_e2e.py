@@ -30,21 +30,25 @@ def run_probe(script: str, *args: str) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("codec, policy, expect", [
-    ("m4", "retarget", "支持"),
-    ("legacy", "reject", "拒收"),
+@pytest.mark.parametrize("codec, policy, layout, expect", [
+    ("m4", "retarget", "dll84", "支持"),
+    ("legacy", "reject", "doc60", "拒收"),
 ])
-def test_mc600_probe(tmp_path, codec, policy, expect):
-    proc, port = start_sim("mc600", "--codec", codec, "--busy-policy", policy)
+def test_mc600_probe(tmp_path, codec, policy, layout, expect):
+    proc, port = start_sim("mc600", "--codec", codec, "--busy-policy", policy, "--group-layout", layout)
     try:
         rep = run_probe("mc600_probe.py", "--port", port, "--samples", "40", "--allow-motion", "--yes",
-                        "--stream-hz", "30,50", "--out", str(tmp_path / "r.json"))
+                        "--stream-hz", "30,50", "--test-change-speed", "--test-group-frame",
+                        "--out", str(tmp_path / "r.json"))
     finally:
         proc.terminate()
     assert rep["verdicts"]["帧格式"] == codec
     assert rep["verdicts"]["运动中改目标"].startswith(expect)
     assert rep["通信计时"]["query_all_pos"]["failures"] == 0
-    streams = rep["4. 连续下发目标"]
+    streams = rep["3. 连续下发目标"]
+    assert rep["motion_test"] == {"axis": "X", "kind": "linear", "dist": 0.05}
+    assert all(v["repr"] == "u32" and v["value"] == "0x7" for v in rep["SIGNAL_LEVEL（参数 7，只读）"].values())
+    assert rep["verdicts"]["群组帧布局"].endswith(f"['{layout}']")
     if policy == "retarget":
         assert all(s["statuses"] == {"0x00": s["statuses"]["0x00"]} for s in streams)
         assert streams[0]["achieved_hz"] > 25
@@ -63,3 +67,18 @@ def test_pgea_probe(tmp_path):
     assert v["从站ID"] == "[3]"
     assert v["断使能"].endswith("✓")
     assert rep["4. 扳机映射模拟"]["sent"] > 10
+
+
+def test_mc600_probe_refuses_out_of_range(tmp_path):
+    proc, port = start_sim("mc600")
+    try:
+        out = subprocess.run([sys.executable, str(TOOLS / "mc600_probe.py"), "--port", port, "--samples", "5",
+                              "--allow-motion", "--yes", "--axis", "5", "--dist", "0.5",
+                              "--out", str(tmp_path / "x.json")], capture_output=True, text=True, timeout=60)
+        assert out.returncode == 2 and "tilt" in out.stderr
+        out = subprocess.run([sys.executable, str(TOOLS / "mc600_probe.py"), "--port", port, "--samples", "5",
+                              "--allow-motion", "--yes", "--axis", "3", "--test-change-speed",
+                              "--out", str(tmp_path / "y.json")], capture_output=True, text=True, timeout=60)
+        assert out.returncode == 2 and "直线轴" in out.stderr
+    finally:
+        proc.terminate()

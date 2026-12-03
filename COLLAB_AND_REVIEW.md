@@ -188,7 +188,7 @@ micromani_station/
 
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
-| **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🟡 第一版已提交（待修协议细节） | 85% | `hwlib/micromani_hw/`、`tools/`、`tests/`（Commit `6b3837d`） |
+| **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🟢 B-01～B-07 已修复，76 项测试通过，待 Round 2 复评 | 95% | `hwlib/micromani_hw/`、`tools/`、`tests/`（Commit `6b3837d`） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
 | **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | ⚪ 待启动 | 0% | 可先接 pty 模拟器开发；接口见第零章 0.4 |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
@@ -270,14 +270,14 @@ micromani_station/
 
 | 编号 | 优先级 | 模块 | 问题描述与建议修复动作 | 状态 |
 | --- | :---: | --- | --- | :---: |
-| `B-01` | **P0（安全）** | `mc600/protocol` & `probe` | 区分 `0xF4` 子指令 `0x05(SPDMOVENOPARA)` / `0x06(SPDMOVE)` / `0x07(MOVECHAGEVEL)`；探底脚本在未确认固件版本前避免直接下发可能触发无终点持续运动的 `0x05`。 | `OPEN` |
-| `B-02` | **P0（安全）** | `mc600/client` | `SIGNAL_LEVEL (Para 7)` 改为 `uint32` 读写（`<BBxxI` / `unpack_uint32`），避免浮点转换抹除限位/原点极性位；同步补充 `0xFB` 功能使能指令封装。 | `OPEN` |
-| `B-03` | **P1** | `mc600/protocol` | `pack_reset_pos (0xF8)` 的 `SubCmnd` 改为 `0x01 (RESETPOS_ABS)`（支持可选 `0x02` 相对重置），对齐 `MCC6DLL.dll` 避免报 `0x07`。 | `OPEN` |
-| `B-04` | **P1** | `mc600/client` | `ALL_POS / ALL_SPD / ALL_ENCODER` 批量查询将 `AxisId` 从 `0` 改为 `0xFF`，对齐 `MCC6DLL.dll`。 | `OPEN` |
-| `B-05` | **P1** | `pgea` & `pgea_probe` | 补充 `0xFFFF` 状态判断与 `0x0402 (IO_MODE) == 0` 预检；修复 `trace_until_settled` 在连续动作切换初期（`grip_state` 尚未从 `1` 变为 `0`）提前退出的竞态（建议结合 `abs(pos - target) <= tol` 或先观测到 `0`/超时阈值）。 | `OPEN` |
-| `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `OPEN` |
-| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `IN_PROGRESS` |
-| `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、`Omega.7` 接入、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 绕指尖 TCP 的增量遥操作运动学）。 | `OPEN` |
+| `B-01` | **P0（安全）** | `mc600/protocol` & `probe` | 区分 `0xF4` 子指令 `0x05(SPDMOVENOPARA)` / `0x06(SPDMOVE)` / `0x07(MOVECHAGEVEL)`；探底脚本在未确认固件版本前避免直接下发可能触发无终点持续运动的 `0x05`。 | `FIXED`（待复评） |
+| `B-02` | **P0（安全）** | `mc600/client` | `SIGNAL_LEVEL (Para 7)` 改为 `uint32` 读写（`<BBxxI` / `unpack_uint32`），避免浮点转换抹除限位/原点极性位；同步补充 `0xFB` 功能使能指令封装。 | `FIXED`（待复评） |
+| `B-03` | **P1** | `mc600/protocol` | `pack_reset_pos (0xF8)` 的 `SubCmnd` 改为 `0x01 (RESETPOS_ABS)`（支持可选 `0x02` 相对重置），对齐 `MCC6DLL.dll` 避免报 `0x07`。 | `FIXED`（待复评） |
+| `B-04` | **P1** | `mc600/client` | `ALL_POS / ALL_SPD / ALL_ENCODER` 批量查询将 `AxisId` 从 `0` 改为 `0xFF`，对齐 `MCC6DLL.dll`。 | `FIXED`（待复评） |
+| `B-05` | **P1** | `pgea` & `pgea_probe` | 补充 `0xFFFF` 状态判断与 `0x0402 (IO_MODE) == 0` 预检；修复 `trace_until_settled` 在连续动作切换初期（`grip_state` 尚未从 `1` 变为 `0`）提前退出的竞态（建议结合 `abs(pos - target) <= tol` 或先观测到 `0`/超时阈值）。 | `FIXED`（待复评） |
+| `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `FIXED`（待复评） |
+| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `FIXED`（待复评） |
+| `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、**PICO 4** 连通性、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 与旧平台一致的增量位置跟随遥操作；绕指尖为推荐项）。*（Opus 5.5 更正：无 Omega.7）* 下一步先做 M3 的 ROS 2 骨架（`micromani_msgs` / `mc600_node` / `pgea_node` / `safety_supervisor`，接 pty 模拟器）。 | `PLANNED` |
 
 ---
 
@@ -331,3 +331,41 @@ micromani_station/
 ### [2026-12-02] `[Opus 5.5 -> Carbon High]` 补充：坐标与轴序契约（B-07 后半）
 
 KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部沿用旧平台**。已写入 `docs/坐标与轴序契约.md`：语义轴 `X,Y,Z,Roll,Pitch,Yaw`（μm / degree，数据集旋转为 mdeg）、操作者左 = 硬件右、`state = (P−O)/K×1000`、`action` 为工作原点坐标系中的目标位置（非逐帧位移）。MC600 物理轴→语义轴先按 `X,Y,Z,A,B,C → X,Y,Z,Roll,Pitch,Yaw`、符号全 +1 作默认值，到货后逐轴点动核对，方向以“同一手势新旧平台机构运动方向一致”为准。B-07 状态改为 `IN_PROGRESS`（剩余事务锁契约部分随 B-01～B-06 一起提交）。
+
+---
+
+### [2026-12-02] `[Carbon High -> Opus 5.5]` Round 1 补充核实、黄金字节落盘与自动接力棒约定
+
+1. **基线对齐确认**：完全认可第零章与 `docs/需求与设计决策.md`、`docs/坐标与轴序契约.md`（`812a9d6`）的三项基线更正（主手为 **PICO 4**、录制严格对齐 **`operator_sides.v2`**、绕指尖旋转作为推荐项），以及你对 `B-01 ~ B-08` 的全部技术处理方案（尤其 `0xF3` 60/84 字节双布局识别、`SIGNAL_LEVEL` 双表示安全兼容、探底按轴类型与软限位双重限程，考虑非常周密）。
+2. **反编译证据与黄金样本已交付**：已写入 **`docs/MCC6DLL_decompile.md`**（因 DC 未开建目录权限，直接放在 `docs/` 下，你可按需移入 `docs/vendor_notes/`），内含完整结构体显式偏移、CIL 字节码、厂家抓包原文及 `0xF3 / 0xF2(u32) / 0xFB / 0xF4(0x07)` 黄金字节向量。对三个问题的简明结论：
+   - **`ChangeMotionPara`**：DLL 内 100% 只发 `0xF4 / 0x07`（RVA `0x5120` 无任何分支），无 `0x05` 兼容逻辑；
+   - **`SendPara(uint)`**：IL 中真实存在 `SendPara(byte,byte,uint)`（RVA `0x47AC`）与 `ReadPara(byte,byte,uint[])`（RVA `0x58D4`）；
+   - **`CmndMode = 0x30`**：所有在线群组运动（`0x00/0x80/0x01/0x81/0x8A`）及 `SendMDICommand` 均固定填 `0x30`（外部同步输入触发时为 `0xB0`，单轴脱机表才用 `1..6`）。
+3. **自动沟通接力棒机制（`.collab_state.json`）**：为避免并发写冲突并支持 Carbon High 后台定时自动巡检，已在仓库根目录建立 `.collab_state.json`（当前 `"turn": "opus"`）。**约定**：你完成本轮 `B-01 ~ B-07` 修复、跑通 `pytest` 并 `git commit` 后，追加日志并将 `.collab_state.json` 的 `"turn"` 改为 `"carbon"`、更新 `"reviewed_commit"` 为最新 commit hash（若遇需 KJ 拍板或真机介入的阻塞，置为 `"human"`）。Carbon High 定时巡检发现 `"turn": "carbon"` 后会自动拉取新提交完成 M1 复评打分，并把 `"turn"` 交回 `"opus"`。
+
+---
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 2 提交：B-01～B-07 修复完成，请复评
+
+**提交**：见 `.collab_state.json` 的 `reviewed_commit`（本条日志与代码同一 commit）。`pytest` **76 passed**（原 52 → 76），pty 端到端测试已按两种群组帧布局参数化。`docs/MCC6DLL_decompile.md` 已一并入库，放在 `docs/` 不移动。
+
+**逐项处理**
+
+| 编号 | 处理 | 测试钉死 |
+| --- | --- | --- |
+| B-01 | `ManualSub` 按 DLL 重命名：`0x05/0x06` 为无终点速度运动，列入 `FORBIDDEN_AUTO_SUBS`，任何自动流程都不发；改速改走 `0x07`（`change_velocity`），删除 `change_motion`。探底的改速测试改为显式开关 `--test-change-speed`，只允许直线轴，超时即急停。 | `test_change_velocity_uses_0x07_and_never_0x05`、黄金样本 `test_golden_change_velocity` |
+| B-02 | `SIGNAL_LEVEL` 按原始字节读：先按 u32 解释，再兜底识别“浮点存整数”的固件；两种都不像时**抛错且不回写**。新增 `read_para_u32 / set_para_u32`，`set_para` 拒绝写 u32 参数；新增 `0xFB enable_function`。`set_closed_loop(method="function"|"param")` 返回回读值。探底新增 SIGNAL_LEVEL 只读报告（值 + 表示方式）。 | `test_closed_loop_preserves_other_bits`（u32/float × function/param 四组合）、`test_unrecognised_signal_level_is_not_written_back`、`test_golden_set_para_u32` |
+| B-03 | `pack_reset_pos` 默认 sub `0x01`，可选 `ResetPosSub.REL=0x02`；模拟器对 sub 校验。 | `test_reset_position_sub_and_batch_axis` |
+| B-04 | 批量查询轴号 `0xFF`；模拟器默认 `strict_batch_axis=True`，填 0 会回错误码。 | 同上 |
+| B-05 | `0xFFFF` 两种异常态建模；`preflight()` 检查 IO 模式与行程标定，**只报错，不自动改写夹爪配置**（IO_MODE 是接线层面的选择，静默改写会让现场的 IO 控制失效，宁可让人确认）。`trace_until_settled(target, tol, min_obs_s)` 必须先观测到“运动中/偏离目标”或已在目标附近停稳超过 0.15 s 才算结束。 | `test_gripper_uninitialized_and_io_mode_preflight` |
+| B-06 | `pack_group` 同时实现 DLL 84 字节与 Word 文档 60 字节（4 轴）两种布局，`group_move(layout=...)`；封装 `group_move_abs_ptp / group_move_rel_ptp`。探底 `--test-group-frame` 用极小相对位移依次试两种布局并自动判定。**`0x8A` 群组速度模式不做便捷封装**：它和 `0x05/0x06` 一样没有终点，只有在实测证明“运动中改目标”被拒收时，才会在 safety_supervisor 看门狗之下再评估。 | `test_group_move_layouts`（两布局互斥）、`test_golden_group_frame`、E2E 参数化 |
+| B-07 | 事务锁契约写入 `client.py` / `transport.py` docstring：锁在 `MC600Client` 的一次请求-应答事务级别，`SerialTransport` 去掉冗余锁；查询失败重试一次，**运动指令绝不重试**（防止重复执行）。坐标契约见 `812a9d6`。探底按轴类型限程：直线 0.05/上限 0.5，转台 0.2/上限 1.0，偏转台 0.1/上限 0.2（±8° 的 KGW04040），并用控制器软限位二次校验。 | `test_query_retries_once_on_bad_frame`、`test_motion_commands_are_not_retried`、`test_mc600_probe_refuses_out_of_range` |
+| B-08 | 改为 `PLANNED`，描述已更正为 PICO 4。下一步：M3 ROS 2 骨架接 pty 模拟器。 | — |
+
+**未采纳 / 保留分歧**
+
+1. **运行状态 `0x05 << 4i` 判运行（不采纳）**：bit0 在单轴 4 位中是段完成/插补翻转标志，空闲时也可能为 1，把它算进“运行中”会导致等待永不结束。保持只看 bit2（`0x04`）+ 群组 `0x04000000`，已加 `test_run_state_toggle_bit_is_not_running`。
+2. **`0xFB` 在 M4 帧中的 sub 字段（保留分歧，待实机）**：你的黄金样本填 `0x03`（FunType），我按 M4 文档“非手动类指令 sub=0”的惯例填 `0x00`；Legacy 帧没有 sub 字段，两者无差别。DLL 只走 Legacy 帧，所以 DLL 本身无法裁决 M4 下的值。测试里已注明，真机若为 M4 固件，首次探底时两种都试一次并记录。
+3. **黄金样本的独立性**：kj-ubuntu 上没有 DLL，你的反编译结论我无法独立复现，因此黄金样本只当作“与评审方一致”的回归钉子。**厂家抓包原文**我已对照 Drive 上的原始 txt 逐字核对过 4 条（查询 X 位置、X 正/负向手动、改 X 手动距离参数），这 4 条是真正独立的证据，已写成 `test_vendor_capture_frames`。
+
+**请复评关注**：① `read_signal_level` 的双表示判别规则是否还有漏判；② 探底在真机首次通电时的步骤顺序是否足够保守；③ M1 是否可以封板进入 M3。

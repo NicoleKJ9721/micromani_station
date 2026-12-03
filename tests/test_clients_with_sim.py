@@ -57,15 +57,119 @@ def test_retarget_policies():
                 c.move_abs(0, 2.0, vel=1.0)
 
 
-def test_params_and_closed_loop():
-    sim = MC600Sim()
+@pytest.mark.parametrize("repr_", ["u32", "float"])
+@pytest.mark.parametrize("method", ["function", "param"])
+def test_closed_loop_preserves_other_bits(repr_, method):
+    """B-02：开关闭环补偿不得抹掉限位/原点极性位；两种固件表示都要安全。"""
+    sim = MC600Sim(signal_level_repr=repr_)
     c = MC600Client(LoopbackTransport(sim.feed))
+    assert c.read_signal_level(2) == (0x07, repr_)
+    assert c.set_closed_loop(2, True, method=method) == 0x47
+    assert c.set_closed_loop(2, False, method=method) == 0x07
     params, errors = c.dump_params()
-    assert not errors and params["X"]["PULSE_EQUIV"] == pytest.approx(0.0001)
-    c.set_closed_loop(2, True)
-    assert int(c.read_para(2, p.Para.SIGNAL_LEVEL)) & p.SIGNAL_LEVEL_CLOSED_LOOP_BIT
-    c.set_closed_loop(2, False)
-    assert not int(c.read_para(2, p.Para.SIGNAL_LEVEL)) & p.SIGNAL_LEVEL_CLOSED_LOOP_BIT
+    assert not errors and params["Z"]["SIGNAL_LEVEL"] == 7.0
+    assert params["X"]["PULSE_EQUIV"] == pytest.approx(0.0001)
+
+
+def test_u32_para_refuses_float_write():
+    c = MC600Client(LoopbackTransport(MC600Sim().feed))
+    with pytest.raises(ValueError):
+        c.set_para(0, p.Para.SIGNAL_LEVEL, 71.0)
+
+
+def test_unrecognised_signal_level_is_not_written_back():
+    sim = MC600Sim(signal_level_repr="float")
+    sim.params[1][p.Para.SIGNAL_LEVEL] = 1.5          # 非整数：既不像 u32 也不像合法浮点整数
+    c = MC600Client(LoopbackTransport(sim.feed))
+    with pytest.raises(MC600Error):
+        c.set_closed_loop(1, True, method="param")
+    assert sim.params[1][p.Para.SIGNAL_LEVEL] == 1.5
+
+
+def test_change_velocity_uses_0x07_and_never_0x05():
+    """B-01：改速只走 0x07；0x05/0x06 是无终点速度运动。"""
+    clock = FakeClock()
+    sim = MC600Sim(clock=clock)
+    t = LoopbackTransport(sim.feed)
+    c = MC600Client(t)
+    c.move_abs(0, 1.0, vel=1.0)
+    clock.t = 0.2
+    c.change_velocity(0, 4.0)
+    sent_subs = [f[5] for f in t.tx_log if f[4] == p.Cmd.MANUAL]
+    assert sent_subs == [p.ManualSub.ABS, p.ManualSub.CHANGE_VEL]
+    assert not set(sent_subs) & p.FORBIDDEN_AUTO_SUBS
+    clock.t = 0.5                                    # 剩余 0.8 以 4.0 速度 0.2 s 走完
+    assert c.read_positions()[0] == pytest.approx(1.0)
+    assert not hasattr(c, "change_motion")
+
+
+def test_reset_position_sub_and_batch_axis():
+    """B-03 / B-04。"""
+    sim = MC600Sim()                                  # strict_batch_axis=True：轴号不是 0xFF 会报错
+    t = LoopbackTransport(sim.feed)
+    c = MC600Client(t)
+    c.reset_position(3, 12.5)
+    assert c.read_positions()[3] == pytest.approx(12.5)
+    reset_frames = [f for f in t.tx_log if f[4] == p.Cmd.RESET_POS]
+    assert reset_frames[0][5] == 0x01 and reset_frames[0][8] == 0x01
+    batch = [f for f in t.tx_log if f[4] == p.Cmd.QUERY and f[9] >= 0x80]
+    assert batch and all(f[8] == 0xFF for f in batch)
+    bad = c.transact(p.req_query(0, p.Query.ALL_POS), check=False)
+    assert bad.status == 0x02
+
+
+@pytest.mark.parametrize("layout", ["dll84", "doc60"])
+def test_group_move_layouts(layout):
+    """B-06：两种布局各自只被对应固件接受。"""
+    clock = FakeClock()
+    sim = MC600Sim(clock=clock, group_layout=layout)
+    c = MC600Client(LoopbackTransport(sim.feed))
+    other = "doc60" if layout == "dll84" else "dll84"
+    vel = [1.0] * 6
+    assert c.group_move(p.GroupCode.REL_PTP, 0b0011, [0.2, -0.1, 0, 0, 0, 0], vel, [0.0] * 6,
+                        layout=other, check=False).status == 0x03
+    c.group_move(p.GroupCode.REL_PTP, 0b0011, [0.2, -0.1, 0, 0, 0, 0], vel, [0.0] * 6, layout=layout)
+    clock.t = 0.1
+    st = c.read_state()
+    assert st.group_running and st.any_running
+    clock.t = 1.0
+    pos = c.read_positions()
+    assert pos[0] == pytest.approx(0.2) and pos[1] == pytest.approx(-0.1)
+
+
+def test_run_state_toggle_bit_is_not_running():
+    from micromani_hw.mc600.client import AxisState
+    assert not AxisState(run_state=0x01).axis_running(0)     # bit0 为段完成翻转位
+    assert AxisState(run_state=0x04).axis_running(0)
+    assert AxisState(run_state=p.GROUP_RUNNING_BIT).any_running
+
+
+def test_query_retries_once_on_bad_frame():
+    sim = MC600Sim()
+    calls = {"n": 0}
+
+    def flaky(data: bytes) -> bytes:
+        calls["n"] += 1
+        out = sim.feed(data)
+        return out[:-1] + bytes([out[-1] ^ 0xFF]) if calls["n"] == 1 else out
+
+    c = MC600Client(LoopbackTransport(flaky))
+    assert len(c.read_positions()) == 6
+    assert c.stats["query_retries"] == 1
+
+
+def test_motion_commands_are_not_retried():
+    sim = MC600Sim()
+    calls = {"n": 0}
+
+    def flaky(data: bytes) -> bytes:
+        calls["n"] += 1
+        return b""
+
+    c = MC600Client(LoopbackTransport(flaky), timeout_s=0.01)
+    with pytest.raises(Exception):
+        c.move_abs(0, 1.0, 1.0)
+    assert calls["n"] == 1
 
 
 def test_estop_all_covers_every_axis():
@@ -137,3 +241,19 @@ def test_gripper_overheat_visible():
         clock.t = 0.5 + i * 2.0
         st = g.read_state()
     assert st.temperature_raw is not None and st.temperature_raw >= 90 and st.error_code == 4
+
+
+def test_gripper_uninitialized_and_io_mode_preflight():
+    """B-05：0xFFFF 状态识别；IO 模式打开时拒绝初始化，且不自动改写夹爪配置。"""
+    from micromani_hw.pgea import GripperConfigError
+    g, sim, clock = make_gripper()
+    st = g.read_state()
+    assert st.grip_state == GripState.NOT_INITIALIZED and not st.initialized and not st.settled
+    sim.regs[Reg.IO_MODE] = 1
+    with pytest.raises(GripperConfigError):
+        g.initialize(wait_s=0.1)
+    assert sim.regs[Reg.IO_MODE] == 1
+    sim.regs[Reg.IO_MODE] = 0
+    sim.regs[Reg.INIT_STATE] = 0xFFFF
+    with pytest.raises(GripperConfigError):
+        g.preflight()
