@@ -49,6 +49,9 @@ def _setup(context, *_args, **_kwargs):
                             parameters=[cfg.nodes.get("pico_bridge", {})], additional_env=env, output="screen"))
         actions.append(Node(package="micromani_drivers", executable="teleop_mapper", name="teleop_mapper",
                             parameters=[cfg.teleop_params()], additional_env=env, output="screen"))
+    if LaunchConfiguration("force_sim").perform(context).lower() in ("1", "true", "yes"):
+        actions.append(Node(package="micromani_drivers", executable="force_sim", name="force_sim",
+                            parameters=[{"sides": list(cfg.arms)}], additional_env=env, output="screen"))
     if LaunchConfiguration("web").perform(context).lower() in ("1", "true", "yes"):
         web = {"config": str(cfg_path.resolve()), "static_dir": str(repo / "web" / "dist"),
                "port": int(LaunchConfiguration("web_port").perform(context)), **cfg.nodes.get("web_gateway", {})}
@@ -63,5 +66,6 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("teleop", default_value="true", description="是否启动 pico_bridge 与 teleop_mapper"),
         DeclareLaunchArgument("web", default_value="true", description="是否启动 Web 网关"),
         DeclareLaunchArgument("web_port", default_value="8080", description="Web 界面端口"),
+        DeclareLaunchArgument("force_sim", default_value="false", description="无硬件演示：起六维力模拟节点"),
         OpaqueFunction(function=_setup),
     ])

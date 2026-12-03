@@ -3,7 +3,7 @@
 需要先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash，否则整文件跳过。
 覆盖：launch 能读配置并起 mc600×2、pgea×2、safety_supervisor、pico_bridge（假 SDK）、teleop_mapper、web_gateway；
 双臂双夹爪状态、PICO 状态、teleop 状态都在发；监督节点自动进入 READY（证明必需集合从配置正确传入）；
-Web 网关：页面、配置、快照、WebSocket、经网关调服务（夹爪初始化、使能 / 失能）并记录事件；Ctrl-C 干净退出。
+Web 网关：页面、配置、快照（含六维力模拟、夹爪指令）、WebSocket、经网关调服务（夹爪初始化、使能 / 失能）并记录事件；Ctrl-C 干净退出。
 """
 from __future__ import annotations
 
@@ -50,6 +50,12 @@ def web_checks(port: int, spin) -> None:
         assert time.monotonic() < deadline, "web_gateway 未就绪"
     assert snap["arms"]["hw_left"]["online"] and len(snap["arms"]["hw_left"]["cmd_pos"]) == 6
     assert snap["xr"]["connected"] and snap["teleop"] is not None and len(snap["teleop"]["blocker"]) == 2
+    deadline = time.monotonic() + 5
+    while not all(snap["force"].values()):                  # 六维力模拟（mN / mN·m）
+        assert time.monotonic() < deadline, snap["force"]
+        time.sleep(0.1)
+        snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
+    assert all(len(f["values"]) == 6 and f["age_s"] < 1.0 for f in snap["force"].values())
     assert "<div id=\"root\">" in httpx.get(f"{base}/", timeout=2).text            # 前端页面（web/dist）
     assert httpx.get(f"{base}/api/config", timeout=2).json()["operator_to_hw"]["left"] == "hw_right"
     with connect(f"ws://127.0.0.1:{port}/ws", open_timeout=3) as ws:
@@ -106,7 +112,7 @@ def test_station_launch_brings_up_everything(tmp_path):
     cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
 
     env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")  # 节点用 venv 的 python
-    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}"],
+    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}", "force_sim:=true"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               start_new_session=True)
     rclpy.init()

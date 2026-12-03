@@ -19,6 +19,8 @@ export interface StationConfig {
   arms: Record<HwSide, ArmConfig>;
   gripper_max_mm: number;
   following_error_limit: number[] | null;   // 物理轴序，与 safety_supervisor 一致
+  force_warn: number[];                      // Fx Fy Fz（mN）Mx My Mz（mN·m）报警阈值，按通道比较绝对值
+  cameras: string[];
   recording_available: boolean;
 }
 
@@ -89,6 +91,10 @@ export interface XrState extends Fresh {
   right: XrController;
 }
 
+export interface ForceState extends Fresh {
+  values: number[];                          // Fx Fy Fz（mN）Mx My Mz（mN·m）
+}
+
 export interface StationEvent {
   t: number;
   level: "info" | "warn" | "error";
@@ -100,6 +106,8 @@ export interface Snapshot {
   safety: SafetyState | null;
   arms: Partial<Record<HwSide, ArmState | null>>;
   grippers: Partial<Record<HwSide, GripperState | null>>;
+  grip_cmd: Partial<Record<HwSide, ({ opening_mm: number } & Fresh) | null>>;
+  force: Partial<Record<HwSide, ForceState | null>>;
   teleop: TeleopState | null;
   xr: XrState | null;
   events: StationEvent[];

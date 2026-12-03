@@ -36,9 +36,13 @@ nodes:
     heartbeat_timeout_s: 0.5
     following_error_limit: [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
     following_error_ticks: 3
+    force_warn_n: [2.0, 2.0, 3.0]          # Fx Fy Fz 报警阈值（旧平台 fxyWarnN=2、fzWarnN=3），只提醒不急停
+    moment_warn_nm: [0.02, 0.02, 0.02]     # Mx My Mz 报警阈值（旧平台 momentWarnNm）
   pico_bridge:
     rate_hz: 120.0
     sdk_module: xrobotoolkit_sdk          # 无头显演示：micromani_hw.xr_sim
+  web_gateway:
+    push_hz: 20.0                         # 网页状态推送频率（曲线分辨率）
   teleop_mapper:
     rate_hz: 50.0
     translation_gain: [0.5, 0.15, 0.03]

@@ -1,6 +1,7 @@
 """Web 网关节点（薄壳，HTTP / WebSocket 逻辑在 micromani_hw.web.gateway）。
 
-  订阅  /safety/status、/teleop/status、/pico/state、/<hw>/arm/state、/<hw>/gripper/state
+  订阅  /safety/status、/teleop/status、/pico/state、/<hw>/arm/state、/<hw>/gripper/state、
+        /<hw>/gripper/command（曲线的指令虚线）、/<hw>/force/wrench（geometry_msgs/WrenchStamped，N / N·m）
   调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop（std_srvs/Trigger，白名单见 gateway.py）
   服务  http://<host>:<port>/        Web 界面（web/dist）
         ws://<host>:<port>/ws        状态快照（push_hz，默认 10 Hz）
@@ -9,7 +10,7 @@
   config         config/sides.yaml 路径（必填；左右映射、轴名、软限位都从这里来）
   static_dir     前端构建产物目录（默认 <config 所在仓库>/web/dist）
   host / port    默认 0.0.0.0 / 8080（实验室内网访问；无鉴权，不要暴露到公网）
-  push_hz        WebSocket 推送频率（默认 10）
+  push_hz        WebSocket 推送频率（默认 20；前端据此画 10 s 曲线）
   recording_available  录制节点（M4）是否已接入，界面据此启用“开始录制”
 """
 from __future__ import annotations
@@ -25,14 +26,15 @@ import uvicorn
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from geometry_msgs.msg import WrenchStamped
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rosidl_runtime_py.convert import message_to_ordereddict
 from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
 from micromani_hw.web.gateway import (ARM_ACTIONS, GRIPPER_ACTIONS, SAFETY_ACTIONS, EventLog, create_app,
                                       web_config)
-from micromani_msgs.msg import ArmState, GripperState, SafetyStatus, TeleopStatus, XrState
+from micromani_msgs.msg import ArmState, GripperCommand, GripperState, SafetyStatus, TeleopStatus, XrState
 
 STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
               SafetyStatus.TELEOP: "TELEOP", SafetyStatus.RECORDING: "RECORDING",
@@ -46,6 +48,11 @@ def _plain(msg, drop: tuple[str, ...] = ()) -> dict[str, Any]:
     for k in ("header", *drop):
         d.pop(k, None)
     return d
+
+
+def _wrench(msg: WrenchStamped) -> dict[str, Any]:
+    f, m = msg.wrench.force, msg.wrench.torque           # N、N·m → 界面单位 mN、mN·m（同旧平台 formatForceReadout）
+    return {"values": [f.x * 1e3, f.y * 1e3, f.z * 1e3, m.x * 1e3, m.y * 1e3, m.z * 1e3]}
 
 
 def _xr(msg: XrState) -> dict[str, Any]:
@@ -63,7 +70,7 @@ class WebGatewayNode(Node):
         static = self.declare_parameter("static_dir", "").value
         self.host = self.declare_parameter("host", "0.0.0.0").value
         self.port = int(self.declare_parameter("port", 8080).value)
-        push_hz = float(self.declare_parameter("push_hz", 10.0).value)
+        push_hz = float(self.declare_parameter("push_hz", 20.0).value)
         recording = bool(self.declare_parameter("recording_available", False).value)
         if not cfg_path.is_file():
             raise RuntimeError(f"web_gateway：找不到配置文件 {cfg_path}（参数 config）")
@@ -87,6 +94,9 @@ class WebGatewayNode(Node):
         for hw in self.hw_sides:
             sub(ArmState, f"/{hw}/arm/state", f"arm/{hw}")
             sub(GripperState, f"/{hw}/gripper/state", f"gripper/{hw}")
+            sub(GripperCommand, f"/{hw}/gripper/command", f"grip_cmd/{hw}")
+            self.create_subscription(WrenchStamped, f"/{hw}/force/wrench",
+                                     lambda m, k=f"force/{hw}": self._store(k, m), qos_profile_sensor_data)
 
         # 所有白名单服务的客户端在启动时建好（HTTP 线程里只调用、不创建，避免与执行器并发建实体）
         group = ReentrantCallbackGroup()
@@ -156,6 +166,8 @@ class WebGatewayNode(Node):
             "xr": get("xr", _xr),
             "arms": {hw: get(f"arm/{hw}", lambda m: _plain(m, ("cmd_pulses", "encoder_raw"))) for hw in self.hw_sides},
             "grippers": {hw: get(f"gripper/{hw}", _plain) for hw in self.hw_sides},
+            "grip_cmd": {hw: get(f"grip_cmd/{hw}", lambda m: {"opening_mm": m.opening_mm}) for hw in self.hw_sides},
+            "force": {hw: get(f"force/{hw}", _wrench) for hw in self.hw_sides},
             "events": self.events.items(),
         }
 

@@ -1,0 +1,218 @@
+import { useEffect, useState } from "react";
+import type { HwSide, OperatorSide, Snapshot, StationConfig } from "./types";
+import { GEAR_LABEL, GRIP_LABEL, S, THERMAL_LABEL } from "./types";
+import { Chart } from "./chart";
+import {
+  fmtNum, forceLevel, forceOver, fresh, limitLevel, limitPos, semanticDisplay, WINDOW_S, worst,
+  type Level, type Sample,
+} from "./model";
+
+export type Act = (path: string, label: string) => void;
+export type Busy = (path: string) => boolean;
+
+const OP_LABEL: Record<OperatorSide, string> = { left: "操作者左手", right: "操作者右手" };
+export const HW_LABEL: Record<HwSide, string> = { hw_left: "硬件左臂", hw_right: "硬件右臂" };
+const AXES = ["X", "Y", "Z", "Roll", "Pitch", "Yaw"];
+const FORCE_NAMES = ["Fx", "Fy", "Fz", "Mx", "My", "Mz"];
+const COLORS = ["#4c8dff", "#2fbf8a", "#c792ea"];
+const COLORS_R = ["#8fb8ff", "#86e3bf", "#e3c2f7"];
+export const CAM_LABEL: Record<string, string> = { microscope: "显微", global: "全局", wrist_left: "左腕", wrist_right: "右腕" };
+const lv = (l: Level) => ({ ok: "ok", warn: "warn", error: "err", none: "none" }[l]);
+
+export function Dot({ level }: { level: Level }) {
+  return <i className={`dot dot-${lv(level)}`} />;
+}
+export function Pill({ level, children, title }: { level: Level | "info"; children: React.ReactNode; title?: string }) {
+  return <span className={`pill pill-${level === "info" ? "info" : lv(level)}`} title={title}>{children}</span>;
+}
+
+// ------------------------------------------------------------------ 手卡
+export function HandCard({ side, station, snap, act, busy }: {
+  side: OperatorSide; station: StationConfig; snap: Snapshot | null; act: Act; busy: Busy;
+}) {
+  const hw = station.operator_to_hw[side];
+  const cfg = station.arms[hw];
+  const idx = side === "left" ? 0 : 1;
+  const arm = snap?.arms[hw], grip = snap?.grippers[hw], force = snap?.force?.[hw];
+  const teleop = snap?.teleop && fresh(snap.teleop) ? snap.teleop : null;
+  const xrHand = snap?.xr && fresh(snap.xr) ? (side === "left" ? snap.xr.left : snap.xr.right) : null;
+  const armLive = fresh(arm) && arm!.online;
+  const pos = armLive ? semanticDisplay(arm!.cmd_pos, cfg) : [null, null, null, null, null, null];
+  const axLv = pos.map((v, i) => (cfg.enabled_axes[i] ? limitLevel(v, cfg, i) : "none"));
+
+  // 跟随误差：平移三轴最大绝对值（µm）
+  const lim = station.following_error_limit;
+  const fe = armLive ? [0, 1, 2].map((i) => arm!.following_error?.[cfg.axis_map[i]] ?? null) : [];
+  const feMax = fe.length && fe.every((v) => v !== null) ? Math.max(...fe.map((v) => Math.abs(v!))) : null;
+  const feLimit = lim ? Math.min(...[0, 1, 2].map((i) => lim[cfg.axis_map[i]])) : null;
+  const feLv: Level = feMax === null || feLimit === null ? "none" : feMax > feLimit ? "error" : feMax > feLimit / 2 ? "warn" : "ok";
+
+  const armLv: Level = !arm || !fresh(arm) ? "none" : !arm.online || arm.fault_code ? "error" : arm.watchdog_holding ? "warn" : "ok";
+  const armText = !arm ? "无数据" : !fresh(arm) ? "数据过期" : !arm.online ? "离线" : arm.fault_code ? `故障 0x${arm.fault_code.toString(16)}` : `在线 ${arm.loop_rate_hz.toFixed(0)} Hz`;
+
+  const fv = fresh(force) ? force!.values : null;
+  const fLv = FORCE_NAMES.map((_, i) => forceLevel(fv?.[i], station.force_warn[i]));
+  const fOver = forceOver(fv ?? undefined, station.force_warn);
+
+  const gLive = fresh(grip) && grip!.online;
+  const gLv: Level = !grip || !fresh(grip) ? "none" : !grip.online || grip.disable_latched || grip.error_code || grip.thermal_state === 2 ? "error"
+    : !grip.initialized || !grip.enabled || grip.thermal_state === 1 ? "warn" : "ok";
+  const gText = !grip ? "无数据" : !fresh(grip) ? "数据过期" : !grip.online ? "离线" : grip.disable_latched ? "断使能锁存"
+    : !grip.initialized ? "未初始化" : !grip.enabled ? "未使能" : grip.error_code ? `错误 ${grip.error_code}`
+    : teleop ? (teleop.gripper_synced[idx] ? `已接管 · ${GRIP_LABEL[grip.grip_state] ?? ""}` : "待对位") : GRIP_LABEL[grip.grip_state] ?? "就绪";
+  const tempLv: Level = !gLive ? "none" : grip!.thermal_state === 2 ? "error" : grip!.thermal_state === 1 ? "warn" : "ok";
+
+  const overall = fOver ? "error" : worst(armLv, gLv, ...axLv, feLv);
+  const overallText = fOver ? "力超限" : overall === "error" ? "故障" : overall === "warn" ? "注意" : overall === "none" ? "无数据" : "正常";
+  const gp = (n: string) => `gripper/${hw}/${n}`;
+  const gbtn = (n: string, label: string, danger = false) => (
+    <button className={`mini ${danger ? "mini-danger" : ""}`} disabled={!gLive || busy(gp(n))}
+      onClick={() => act(gp(n), `${HW_LABEL[hw]} 夹爪${label}`)}>{label}</button>
+  );
+
+  return (
+    <section className={`card hand ${fOver ? "card-alarm" : ""}`}>
+      <header className="hand-h">
+        <b>{OP_LABEL[side]}</b><span className="muted">→ {HW_LABEL[hw]}</span><span className="sp" />
+        <Pill level={overall}><Dot level={overall} />{overallText}</Pill>
+      </header>
+      <div className="tags">
+        <Pill level={teleop?.clutch_engaged[idx] ? "ok" : "none"}>{teleop?.clutch_engaged[idx] ? "离合接合" : "离合松开"}</Pill>
+        <Pill level="info">{teleop ? GEAR_LABEL[teleop.gear] ?? "—" : "—"}</Pill>
+        <Pill level="none">{teleop?.rotation_enabled[idx] ? "旋转开" : "旋转关"}</Pill>
+        <Pill level={!xrHand ? "none" : xrHand.tracked ? "ok" : "warn"}>{!xrHand ? "PICO 无数据" : xrHand.tracked ? "PICO 跟踪" : "PICO 丢失跟踪"}</Pill>
+      </div>
+      {teleop && teleop.blocker[idx] && <div className="blocker" title={teleop.blocker[idx]}>{teleop.blocker[idx]}</div>}
+
+      <div className="sec-h"><span>滑台 · 指令位置</span>
+        <span className={`t-${lv(armLv)}`}><Dot level={armLv} /> {armText}{feMax !== null && <> · 跟随误差 <span className={`mono t-${lv(feLv)}`}>{fmtNum(feMax * 1000, 1)} µm</span></>}</span></div>
+      <div className="axes6">
+        {AXES.map((name, i) => (
+          <div key={name} className={`ax ax-${lv(axLv[i])} ${cfg.enabled_axes[i] ? "" : "ax-off"}`}>
+            <div className="ax-k"><span>{name} {i < 3 ? "µm" : "°"}</span><span>{axLv[i] === "warn" ? "近限位" : axLv[i] === "error" ? "超限位" : ""}</span></div>
+            <div className="ax-v mono">{fmtNum(pos[i], i < 3 ? 1 : 2)}</div>
+            <div className="ax-lim"><i style={{ left: `${limitPos(pos[i], cfg, i)}%` }} /></div>
+          </div>
+        ))}
+      </div>
+
+      <div className="sec-h"><span>六维力（橙线 = 报警阈值）</span>
+        <span className={`t-${lv(fOver ? "error" : fv ? "ok" : "none")}`}>
+          {!fv ? "未接入" : fOver ? `${FORCE_NAMES.filter((_, i) => fLv[i] === "error").join(" ")} 超限` : "均在阈值内"}</span></div>
+      <div className="forces">
+        {FORCE_NAMES.map((n, i) => {
+          const v = fv?.[i] ?? null, w = station.force_warn[i], full = w * 2;
+          const frac = v === null ? 0 : Math.min(Math.abs(v) / full, 1) * 50;
+          return (
+            <div key={n} className={`fbar f-${lv(fLv[i])}`}>
+              <span>{n}</span>
+              <div className="fb"><span className="z" /><i style={{ left: `${v !== null && v < 0 ? 50 - frac : 50}%`, width: `${frac}%` }} />
+                <em style={{ left: "75%" }} /><em style={{ left: "25%" }} /></div>
+              <span className="mono fv">{v === null ? "—" : `${fmtNum(v, i < 3 ? 0 : 1)} ${i < 3 ? "mN" : "mN·m"}`}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="sec-h"><span>夹爪</span><span className={`t-${lv(gLv)}`}><Dot level={gLv} /> {gText}</span></div>
+      <div className="grip">
+        <div className="gb"><i style={{ width: `${gLive ? (grip!.opening_mm / station.gripper_max_mm) * 100 : 0}%` }} /></div>
+        <span className="mono">{gLive ? `${grip!.opening_mm.toFixed(2)} mm` : "—"}</span>
+      </div>
+      <div className="kvl">
+        <span>温度<b className={`mono t-${lv(tempLv)}`}>{gLive ? `${grip!.temperature_c} ℃` : "—"}</b>
+          {gLive && grip!.thermal_state > 0 && <em className={`t-${lv(tempLv)}`}>{THERMAL_LABEL[grip!.thermal_state]}</em>}</span>
+        <span>夹持力<b className="mono">{gLive ? `${grip!.force_percent}%` : "—"}</b></span>
+        <span>电流<b className="mono">{gLive ? grip!.current_raw : "—"}</b></span>
+        <span>通信<b className={`mono t-${lv(gLive ? (grip!.loop_rate_hz > 25 ? "ok" : "warn") : "none")}`}>{gLive ? `${grip!.loop_rate_hz.toFixed(0)} Hz` : "—"}</b></span>
+      </div>
+      <div className="hand-actions">
+        {gbtn("initialize", "初始化")}{gbtn("enable", "使能")}{gbtn("disable", "断使能", true)}{gbtn("clear_error", "清错")}
+        <span className="sp" />
+        <button className="mini" disabled={!armLive || busy(`arm/${hw}/stop`)} onClick={() => act(`arm/${hw}/stop`, `${HW_LABEL[hw]} 滑台停止`)}>滑台停止</button>
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 相机墙
+export function CameraWall({ station }: { station: StationConfig }) {
+  const [order, setOrder] = useState<string[]>(station.cameras);
+  useEffect(() => setOrder(station.cameras), [station.cameras]);
+  const [big, ...small] = order;
+  const swap = (name: string) => setOrder([name, ...order.filter((n) => n !== name)]);
+  const tile = (name: string, isBig: boolean) => (
+    <div key={name} className={`cam ${isBig ? "cam-big" : ""}`} onClick={() => !isBig && swap(name)} title={isBig ? "" : "点击切换到大画面"}>
+      {/* 相机节点（B-28）接入后这里换成 /api/camera/<name>/mjpeg 预览流 */}
+      <div className="cam-empty">{CAM_LABEL[name] ?? name} · 相机节点未接入</div>
+      <span className="cam-ov"><Dot level="none" />{CAM_LABEL[name] ?? name} · 未接入</span>
+    </div>
+  );
+  return (
+    <div className="cams">
+      {big && tile(big, true)}
+      <div className="cams-small">{small.map((n) => tile(n, false))}</div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ 曲线
+export function HandCharts({ side, station, hist }: { side: OperatorSide; station: StationConfig; hist: Sample[] }) {
+  const hw = station.operator_to_hw[side];
+  const t = hist.map((s) => s.t);
+  const col = (k: number, f: (s: Sample) => (number | null)[] | undefined | null) => hist.map((s) => f(s)?.[k] ?? null);
+  const warn = station.force_warn;
+  const alarm = hist.map((s) => forceOver(s.force[hw] ?? undefined, warn));
+  return (
+    <section className="card charts">
+      <header className="charts-h"><b>{OP_LABEL[side]} → {HW_LABEL[hw]}</b><span className="muted">最近 {WINDOW_S} s · 纵轴自动缩放</span></header>
+      <div className="charts-grid">
+        <Chart title="位姿" t={t} window={WINDOW_S} unitL="µm" unitR="°" dpL={1} dpR={2} series={[
+          ...[0, 1, 2].map((k) => ({ name: AXES[k], color: COLORS[k], values: col(k, (s) => s.pose[hw]) })),
+          ...[3, 4, 5].map((k) => ({ name: AXES[k], color: COLORS_R[k - 3], axis: "right" as const, values: col(k, (s) => s.pose[hw]) })),
+        ]} />
+        <Chart title="六维力" t={t} window={WINDOW_S} unitL="mN" unitR="mN·m" dpL={0} dpR={1} empty="六维力未接入"
+          thrL={[Math.max(warn[0], warn[1]), warn[2]].filter((v, i, a) => a.indexOf(v) === i)} thrR={[warn[3]]} alarm={alarm} series={[
+            ...[0, 1, 2].map((k) => ({ name: FORCE_NAMES[k], color: k === 2 ? "#ff7a86" : COLORS[k], values: col(k, (s) => s.force[hw]) })),
+            ...[3, 4, 5].map((k) => ({ name: FORCE_NAMES[k], color: COLORS_R[k - 3], axis: "right" as const, values: col(k, (s) => s.force[hw]) })),
+          ]} />
+        <Chart title="夹爪开口" t={t} window={WINDOW_S} unitL="mm" dpL={1} series={[
+          { name: "实测", color: "#4c8dff", values: hist.map((s) => s.grip[hw]?.[0] ?? null) },
+          { name: "指令", color: "#9aa7b6", dashed: true, values: hist.map((s) => s.grip[hw]?.[1] ?? null) },
+        ]} />
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 录制条
+export function RecordBar({ snap, station, alarms, act, busy }: {
+  snap: Snapshot | null; station: StationConfig; alarms: number; act: Act; busy: Busy;
+}) {
+  const st = snap?.safety && fresh(snap.safety) ? snap.safety.state : -1;
+  const recording = st === S.RECORDING;
+  const [since, setSince] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { setSince(recording ? Date.now() : null); }, [recording]);
+  useEffect(() => { const h = window.setInterval(() => setNow(Date.now()), 100); return () => window.clearInterval(h); }, []);
+  const el = since ? (now - since) / 1000 : 0;
+  const mmss = `${String(Math.floor(el / 60)).padStart(2, "0")}:${(el % 60).toFixed(2).padStart(5, "0")}`;
+  const ts = since ? new Date(since).toLocaleTimeString("zh-CN", { hour12: false }) + "." + String(since % 1000).padStart(3, "0") : "—";
+  return (
+    <footer className="recbar">
+      {recording ? <span className="recdot" /> : <span className="recdot idle" />}
+      <b>{recording ? "录制中" : "未在录制"}</b>
+      <div className="rec-kv">
+        <span>开始<b className="mono">{ts}</b></span>
+        <span>时长<b className="mono">{recording ? mmss : "—"}</b></span>
+        <span>本条力超限<b className={`mono ${alarms ? "t-err" : "t-ok"}`}>{alarms} 次</b></span>
+        {!station.recording_available && <span className="muted">录制节点（M4）接入后显示帧数、实测帧率、对齐异常、数据集与已保存条数</span>}
+      </div>
+      {recording
+        ? <button className="btn btn-danger" disabled={busy("safety/stop_recording")} onClick={() => act("safety/stop_recording", "停止录制")}>■ 停止</button>
+        : <button className="btn btn-primary" disabled={st !== S.TELEOP || !station.recording_available || busy("safety/start_recording")}
+            title={!station.recording_available ? "录制节点（M4）尚未接入" : st !== S.TELEOP ? "先进入遥操作" : ""}
+            onClick={() => act("safety/start_recording", "开始录制")}>● 开始录制</button>}
+    </footer>
+  );
+}

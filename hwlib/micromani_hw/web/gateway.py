@@ -80,6 +80,8 @@ def clean(x: Any) -> Any:
 def web_config(cfg: StationConfig, recording_available: bool = False) -> dict[str, Any]:
     safety = cfg.nodes.get("safety_supervisor", {})
     fel = safety.get("following_error_limit")
+    fwarn = [float(v) * 1000.0 for v in safety.get("force_warn_n", [2.0, 2.0, 3.0])]          # → mN
+    mwarn = [float(v) * 1000.0 for v in safety.get("moment_warn_nm", [0.02, 0.02, 0.02])]     # → mN·m
     return {
         "contract": "appstation.dual_arm.operator_sides.v2",
         "operator_to_hw": dict(cfg.operator_to_hw),
@@ -90,6 +92,8 @@ def web_config(cfg: StationConfig, recording_available: bool = False) -> dict[st
                  for hw, a in cfg.arms.items()},
         "gripper_max_mm": 10.0,
         "following_error_limit": list(fel) if fel else None,
+        "force_warn": fwarn + mwarn,          # Fx Fy Fz（mN）Mx My Mz（mN·m），按通道比较绝对值（同旧平台 forceChannelLevel）
+        "cameras": ["microscope", "global", "wrist_left", "wrist_right"],
         "recording_available": recording_available,
     }
 

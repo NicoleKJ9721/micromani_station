@@ -292,10 +292,46 @@ micromani_station/
 | `B-21` | **P1（M3 bringup）** | `config` & `launch` | `config/sides.yaml` 统一左右 / 轴映射 / 方向 / 软限位 / 串口 / 各节点参数；`micromani_hw.config` 加载与校验；`station.launch.py` 一键起 mc600×N、pgea×N、safety_supervisor、teleop_mapper。 | `FIXED`（Round 10，待复评） |
 | `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 真机联调（M2）。 | `OPEN`（待硬件） |
 | `B-26` | **P1（M5）** | `web_gateway` & `web/` | Web 界面第一版：网关只调白名单 `std_srvs/Trigger`（/safety/*、/<hw>/gripper/{initialize,enable,disable,clear_error}、/<hw>/arm/stop），不直接发运动指令；10 Hz WebSocket 快照（NaN→null）；事件日志；`TeleopStatus` 增加 `gripper_synced[2]`、`blocker[2]`；launch 默认起网关并把仓库 .venv site-packages 加入节点 PYTHONPATH。 | `FIXED`（Round 13，未复评） |
+| `B-27` | **P1（M4）** | `recorder` & `lerobot_writer` | 录制链路：旧契约特征 + 两进程（ROS 3.10 组帧 / Python 3.12 LeRobot 写入）+ 旁路文件 + episode 服务。 | `OPEN`（规划，第 1 项） |
+| `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `OPEN`（规划，第 2 项） |
+| `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `OPEN`（规划，第 3 项） |
+| `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 回零 / 探底向导。 | `OPEN`（规划，第 4 项） |
+| `B-31` | **P2（M5）** | web & 各节点参数 | 在线参数配置与 overrides.yaml 持久化。 | `OPEN`（规划，第 5 项） |
+| `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `OPEN`（规划，第 6 项） |
+| `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
+| `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
 | `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
 | `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
 | `B-25` | **P3** | `runtime/teleop` | Round 9 评审 ③：输入四元数入口统一归一化，零模长回退单位四元数。 | `FIXED`（Round 12，未复评） |
+
+---
+
+## 五-B、未完成事项总规划（2026-12-04 起，按顺序逐项完成）
+
+用户要求：未做的先规划，一件件做完；关键内容与方法写在本文件。每项完成后在第六节追加日志、更新追踪表。**原则：优先复用现成且验证过的方案（含旧平台代码），不重复造轮子。**
+
+### 环境约束（影响 M4 架构）
+- ROS 2 Humble = Python 3.10、系统 numpy 1.21（rclpy、cv2 都按它编译）。
+- `lerobot[dataset] ≥ 0.5.2`（旧平台用的版本线，目前 0.7.0）要求 **Python ≥ 3.12、numpy 2.x**，装不进 ROS 的环境。
+- 结论：**录制拆成两个进程**——ROS 侧 `recorder` 节点（3.10）负责订阅、30 Hz 对齐、组帧；写入侧 `lerobot_writer`（独立 `.venv-lerobot`，uv 管理的 Python 3.12）只做 `LeRobotDataset.create / add_frame / save_episode`。帧数据走管道（数值）+ 共享内存（图像，4K 显微一帧 ≈ 24.9 MB），两边都不依赖对方的 numpy 版本。
+
+### 顺序与方法
+
+| # | 编号 | 内容 | 方法（复用什么） | 验收 |
+| ---: | --- | --- | --- | --- |
+| 1 | B-27 | **M4 录制链路** | 特征定义、侧序、单位完全照搬旧平台 `backend/core/data_contract.py` 与 `dataset_recorder._native_features`：`observation.state`(14) / `action`(14) / `observation.pulses`(12) / `observation.force_left/right`(6) / `observation.gripper_current_raw/valid`(2) / `observation.images.{global,wrist_left,wrist_right,microscope}`，操作者左在前，平移 µm、旋转 mdeg、夹爪 mm；`codebase_version v3.0`、`robot_type dual_arm_micro_assembly`、`meta/appstation_info.json`。state 取指令位置（语义轴 = axis_sign × 物理轴[axis_map]），action 取 teleop 下发的目标；编码器、跟随误差、夹爪原始值写旁路 `encoder_raw/`、`gripper_raw/`。对齐沿用旧平台“帧时刻取最近样本、超出最大偏差记 alignmentExceptions”。Episode 由 safety 的 RECORDING 状态驱动（start/stop_recording），另加 save / discard 服务 | 模拟器录 3 个 episode；`LeRobotDataset` 可加载；`info.json` 的 features 与旧数据集逐项一致；30 Hz 时间戳；丢弃可回滚 |
+| 2 | B-28 | **M2 相机节点** | OpenCV V4L2（MJPG）每相机一个节点，单调时钟打戳；发布降采样 JPEG 预览给网页（MJPEG 流）；全分辨率帧经共享内存给 recorder；设备名用 `/dev/v4l/by-id`（udev 序列号）。先用本机摄像头 `/dev/video0` 实测 | 本机摄像头 30 Hz 稳定；网页能看预览；录制里有图像列 |
+| 3 | B-29 | **M2 六维力 HKVL-36A** | 移植旧平台 C++ 解析（旧仓库 hal），先做模拟器；去皮服务；过载 → safety 故障；网页面板 | 模拟器端到端；录制里有力列 |
+| 4 | B-30 | **M5 手动点动 / 回零 / 探底向导** | `mc600_node` 加服务：点动（轴、步长、速度，仅 ARMED 且非遥操作）、回零、探底（复用 M1 `tools/mc600_probe.py` 的逻辑）；网页加“手动”面板（步长 1/10/100 µm） | 模拟器上点动 / 回零可用，越软限位被拒 |
+| 5 | B-31 | **M5 参数配置** | 白名单参数（档位增益、夹持力、跟随误差阈值……）经 ROS 参数服务在线修改；保存到 `config/overrides.yaml`，launch 合并 | 改增益后遥操作立即生效，重启后保留 |
+| 6 | B-32 | **M5 录制面板与质检** | 网页：数据集 / episode 列表、开始 / 保存 / 丢弃、每 episode 质量统计（复用旧平台质量指标：帧数、对齐异常、最大力、静止比例……） | 录制、保存、丢弃全部在网页完成 |
+| 7 | B-33 | 力超阈值手柄震动、头显内显微画面（可选） | 先核实 XRoboToolkit SDK 是否支持震动（`send_bytes_to_device` / `device_control_json`） | 视 SDK 能力而定 |
+| 8 | B-34 | 绕指尖旋转（TCP pivot） | 需要转台中心到指尖的机构尺寸；`frame` 设计已预留 | 待尺寸 |
+
+**依赖硬件、到货后做**：B-14（缓停实测）、B-17（跟随误差阈值）、B-20（遥操作标定）、各轴映射与方向、MC600 运动中改目标实测、PGEA 寄存器核对、PICO 真机联调（B-22）、udev 序列号。
+
+**需要用户操作的安装**：清单在 kj-ubuntu 桌面 `~/桌面/待安装清单.md`（需要 sudo 的才列；不需要 sudo 的我自己装）。
 
 ---
 
@@ -968,3 +1004,23 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - **环境**：`xrobotoolkit-sdk 1.1.0` 已装入 venv（接口与 `xr_bridge` 一致）；PC-Service deb、PICO APK 已下载到 `~/Downloads/xrobotoolkit`，`dpkg -i` 需 sudo（待用户）。
 - **测试**：`test_gateway.py`（7，纯 FastAPI：配置、严格 JSON、白名单、事件、WebSocket、静态页）；`test_ros_launch.py` 扩展为整套 launch + 真实 HTTP / WebSocket：页面、快照、经网关调夹爪初始化与使能 / 失能并核对事件，连跑 3 次通过。全量 **191 passed**。
 - 期间修正：节点里用了 `self._clients` 作为字典名，覆盖了 rclpy `Node._clients`（执行器遍历时崩溃）→ 改名 `_trigger_clients`。
+
+### [2026-12-04] `[Opus 5.5]` Round 14：未完成事项总规划 + 操作台界面重设计（B-26 续）——未等复评
+
+**1. 总规划**：见“五-B、未完成事项总规划”（B-27～B-34 已入追踪表）。关键决定：LeRobot ≥0.5.2 需要 Python 3.12 / numpy 2，ROS Humble 是 3.10，所以录制拆成 ROS 组帧进程 + Python 3.12 写入进程（`.venv-lerobot`，uv 管理，已在安装）。
+
+**2. 环境**：XRoboToolkit PC-Service 已由用户 `dpkg -i` 安装（`/opt/apps/roboticsservice`），服务已由 `runService.sh` 启动，Python SDK 连接 127.0.0.1:60061 成功（等头显）；adb、v4l-utils 已装；APK 已下载。待装清单维护在 kj-ubuntu 桌面 `~/桌面/待安装清单.md`。
+
+**3. 界面重设计（用户逐轮确认，设计稿 v1→v4）**。用户意见：旧平台功能丰富度满意，但重复多、不简洁；倾向深色“A 方案”；显微画面不要过大；采集时要直观看到力是否超限、录制进度与时间戳、机器人状态曲线（类似 LeRobot 采集界面）；单位与旧平台一致；状态与力都是 6 维；曲线要有动态纵轴；每个硬件数据都要能看出是否正常；每只手 6 张图太多，合并；平移曲线显示绝对值。落地方案：
+- **信息架构**：旧版 7 页 + 模式切换 → 5 页（操作台 / 数据集 / 模型 / 自动 / 设备）。设备健康只在顶栏状态点出现一次（点击跳“设备”页），安全状态与急停只在顶栏。
+- **操作台**：左右手卡（滑台 6 轴指令位置 + 软限位、六维力 6 通道条带报警线、夹爪开口 / 温度 / 夹持力 / 电流 / 通信，夹爪四个服务按钮与滑台停止）；中间相机墙（默认显微约 2/3，另三路竖排，点小窗与大画面互换；相机节点 B-28 前显示“未接入”）；下方每只手 3 张曲线（位姿 = 平移 µm + 旋转 °，双纵轴；六维力 = 力 mN + 力矩 mN·m，双纵轴、报警阈值线、超限时段标红；夹爪开口实测 / 指令），10 s 窗口、纵轴自动缩放；底部录制条（开始时间戳、时长、本条力超限次数；M4 接入后补帧数 / 实测帧率 / 对齐异常 / 数据集 / 已保存）。
+- **单位**（核对旧平台 `forceDisplay.ts` / 主页）：平移 µm（1 位）、旋转 °（2 位）、夹爪 mm、力 mN（整数）、力矩 mN·m（1 位）。
+- **力超限只提醒不急停**（用户决定）：按通道比较绝对值（同旧平台 `forceChannelLevel` 的报警档）：Fx、Fy ≥ 2000 mN，Fz ≥ 3000 mN，Mx/My/Mz ≥ 20 mN·m（旧平台 fxyWarnN / fzWarnN / momentWarnNm）；≥80% 黄。提醒 = 手卡红框 + 顶栏闪烁 + 曲线标红；阈值在 `sides.yaml nodes.safety_supervisor.force_warn_n / moment_warn_nm`。
+- **统一状态色**：绿正常 / 黄接近阈值或性能下降 / 红超限或故障 / 灰无数据或过期（>1 s）。规则：轴距软限位 <5% 黄、越限红；跟随误差 >½ 阈值黄、>阈值红；夹爪降力黄、过热保护 / 断使能锁存 / 离线红；驱动通信频率；PICO 跟踪 / 电量。
+- **设计取舍**：跟随误差不画曲线（手卡显示数值与状态色，“设备”页有明细）；平移绝对值共用纵轴时小幅动作会被压平，若实际使用看不清再改为三轴分道。
+
+**4. 后端补充**：`web_gateway` 订阅 `/<hw>/gripper/command`（指令虚线）与 `/<hw>/force/wrench`（`geometry_msgs/WrenchStamped`，B-29 的 HKVL 节点将发布同一话题）；推送 20 Hz；`web_config` 增加 `force_warn`、`cameras`。新增 `force_sim` 节点（无硬件演示，右臂周期性 Fz 尖峰），`station.launch.py force_sim:=true`，`tools/sim_station.py` 默认开启。
+
+**5. 流程教训**：停演示栈时对进程组发 SIGINT 会误伤 Desktop Commander 自身（导致连接断开、后续脚本中止），改为按进程名停止（`/tmp/stop_sim.sh`）。
+
+测试：`test_gateway.py` 增加力阈值 / 相机断言；`test_ros_launch.py` 增加六维力模拟与快照力数据断言。全量 **191 passed**。

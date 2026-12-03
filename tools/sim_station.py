@@ -53,7 +53,7 @@ def main() -> int:
         cfg_path = work / "config" / "sides.yaml"
         cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
         cmd = ["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}",
-               f"web_port:={args.port}", f"teleop:={'false' if args.no_xr else 'true'}"]
+               f"web_port:={args.port}", f"teleop:={'false' if args.no_xr else 'true'}", "force_sim:=true"]
         print(f"[sim_station] 模拟器已就绪；Web 界面：http://127.0.0.1:{args.port}/", flush=True)
         launch = subprocess.Popen(cmd)
         try:
