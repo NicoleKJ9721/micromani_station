@@ -1,0 +1,12 @@
+# 新平台串口设备固定命名（按 USB 序列号）。
+# 1. 接上设备后运行：python tools/list_serial.py   查出每个设备的 ID_SERIAL_SHORT
+# 2. 把下面的 XXXX 换成对应序列号，复制到 /etc/udev/rules.d/99-micromani.rules
+# 3. sudo udevadm control --reload && sudo udevadm trigger
+# 之后程序里统一使用 /dev/micromani/<名字>，不再依赖 ttyUSB 编号（旧平台 COM 口漂移问题）。
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_MC600_HW_LEFT",  SYMLINK+="micromani/mc600_hw_left",  MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_MC600_HW_RIGHT", SYMLINK+="micromani/mc600_hw_right", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_PGEA_HW_LEFT",   SYMLINK+="micromani/pgea_hw_left",   MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_PGEA_HW_RIGHT",  SYMLINK+="micromani/pgea_hw_right",  MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_HKVL_HW_LEFT",   SYMLINK+="micromani/hkvl_hw_left",   MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="XXXX_HKVL_HW_RIGHT",  SYMLINK+="micromani/hkvl_hw_right",  MODE="0660", GROUP="dialout"
+# 注意：若多个 USB 转串口芯片没有唯一序列号（部分 CH340），改用 ENV{ID_PATH}（按物理 USB 口）匹配。

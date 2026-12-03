@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""虚拟串口模拟器：创建 pty，把 MC600 / PGEA 模拟器挂在上面。
+
+探底脚本和以后的 ROS 驱动节点可以直接打开打印出来的设备路径，像接真机一样测试。
+
+示例：
+  python tools/sim_serial.py mc600 --codec m4 --busy-policy reject --link /tmp/sim_mc600
+  python tools/sim_serial.py pgea --object-width 400 --link /tmp/sim_pgea
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import select
+import sys
+import time
+import tty
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hwlib"))
+
+from micromani_hw.mc600.sim import MC600Sim  # noqa: E402
+from micromani_hw.pgea.sim import PGEASim  # noqa: E402
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("device", choices=["mc600", "pgea"])
+    ap.add_argument("--codec", choices=["m4", "legacy"], default="m4")
+    ap.add_argument("--busy-policy", choices=["retarget", "reject"], default="retarget",
+                    help="MC600 运动中收到新运动指令时的行为（真机待实测）")
+    ap.add_argument("--object-width", type=int, default=None, help="PGEA：模拟夹到物体的位置（‰）")
+    ap.add_argument("--slave", type=int, default=1)
+    ap.add_argument("--latency-ms", type=float, default=1.0, help="每次回包前的模拟处理延迟")
+    ap.add_argument("--link", default=None, help="额外创建一个固定路径的符号链接")
+    args = ap.parse_args()
+
+    sim = (MC600Sim(codec=args.codec, busy_policy=args.busy_policy) if args.device == "mc600"
+           else PGEASim(slave=args.slave, object_width_permille=args.object_width))
+
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    path = os.ttyname(slave)
+    if args.link:
+        link = Path(args.link)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(path)
+        path = f"{path} -> {link}"
+    print(f"[sim] {args.device} ready on {path}", flush=True)
+
+    try:
+        while True:
+            r, _, _ = select.select([master], [], [], 0.5)
+            if not r:
+                continue
+            data = os.read(master, 4096)
+            out = sim.feed(data)
+            if out:
+                if args.latency_ms > 0:
+                    time.sleep(args.latency_ms / 1000.0)
+                os.write(master, out)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if args.link and Path(args.link).is_symlink():
+            Path(args.link).unlink()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: micromani-hw
+Version: 0.1.0
+Summary: 新平台硬件协议库：MC600 运动控制器、PGEA 电爪
+Requires-Python: >=3.10
+Requires-Dist: pyserial>=3.5
