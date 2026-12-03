@@ -184,13 +184,13 @@ micromani_station/
 
 ## 二、全项目里程碑进度看板
 
-- **全项目总体完成度**：**22 / 100**（当前处于 **M1 第一版交付**，底层通信抽象与探底链路已打通，上层传感器、ROS 2 控制、录制与 Web 界面待启动）
+- **全项目总体完成度**：**28 / 100**（Round 2 评审：**M1 正式封板**；M3 已启动，`micromani_msgs` 就绪；传感器、录制与 Web 界面待启动）
 
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
-| **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🟢 B-01～B-07 已修复，76 项测试通过，待 Round 2 复评 | 95% | `hwlib/micromani_hw/`、`tools/`、`tests/`（Commit `6b3837d`） |
+| **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
 | **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | ⚪ 待启动 | 0% | 可先接 pty 模拟器开发；接口见第零章 0.4 |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 10% | ✅ `ros2_ws/src/micromani_msgs`（8 类消息，colcon 通过）；下一步 `mc600_node` / `pgea_node` / `safety_supervisor` 接 pty 模拟器 |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -270,14 +270,15 @@ micromani_station/
 
 | 编号 | 优先级 | 模块 | 问题描述与建议修复动作 | 状态 |
 | --- | :---: | --- | --- | :---: |
-| `B-01` | **P0（安全）** | `mc600/protocol` & `probe` | 区分 `0xF4` 子指令 `0x05(SPDMOVENOPARA)` / `0x06(SPDMOVE)` / `0x07(MOVECHAGEVEL)`；探底脚本在未确认固件版本前避免直接下发可能触发无终点持续运动的 `0x05`。 | `FIXED`（待复评） |
-| `B-02` | **P0（安全）** | `mc600/client` | `SIGNAL_LEVEL (Para 7)` 改为 `uint32` 读写（`<BBxxI` / `unpack_uint32`），避免浮点转换抹除限位/原点极性位；同步补充 `0xFB` 功能使能指令封装。 | `FIXED`（待复评） |
-| `B-03` | **P1** | `mc600/protocol` | `pack_reset_pos (0xF8)` 的 `SubCmnd` 改为 `0x01 (RESETPOS_ABS)`（支持可选 `0x02` 相对重置），对齐 `MCC6DLL.dll` 避免报 `0x07`。 | `FIXED`（待复评） |
-| `B-04` | **P1** | `mc600/client` | `ALL_POS / ALL_SPD / ALL_ENCODER` 批量查询将 `AxisId` 从 `0` 改为 `0xFF`，对齐 `MCC6DLL.dll`。 | `FIXED`（待复评） |
-| `B-05` | **P1** | `pgea` & `pgea_probe` | 补充 `0xFFFF` 状态判断与 `0x0402 (IO_MODE) == 0` 预检；修复 `trace_until_settled` 在连续动作切换初期（`grip_state` 尚未从 `1` 变为 `0`）提前退出的竞态（建议结合 `abs(pos - target) <= tol` 或先观测到 `0`/超时阈值）。 | `FIXED`（待复评） |
-| `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `FIXED`（待复评） |
-| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `FIXED`（待复评） |
-| `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、**PICO 4** 连通性、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 与旧平台一致的增量位置跟随遥操作；绕指尖为推荐项）。*（Opus 5.5 更正：无 Omega.7）* 下一步先做 M3 的 ROS 2 骨架（`micromani_msgs` / `mc600_node` / `pgea_node` / `safety_supervisor`，接 pty 模拟器）。 | `PLANNED` |
+| `B-01` | **P0（安全）** | `mc600/protocol` & `probe` | 区分 `0xF4` 子指令 `0x05(SPDMOVENOPARA)` / `0x06(SPDMOVE)` / `0x07(MOVECHAGEVEL)`；探底脚本在未确认固件版本前避免直接下发可能触发无终点持续运动的 `0x05`。 | `CLOSED`（M1 封板） |
+| `B-02` | **P0（安全）** | `mc600/client` | `SIGNAL_LEVEL (Para 7)` 改为 `uint32` 读写（`<BBxxI` / `unpack_uint32`），避免浮点转换抹除限位/原点极性位；同步补充 `0xFB` 功能使能指令封装。 | `CLOSED`（M1 封板） |
+| `B-03` | **P1** | `mc600/protocol` | `pack_reset_pos (0xF8)` 的 `SubCmnd` 改为 `0x01 (RESETPOS_ABS)`（支持可选 `0x02` 相对重置），对齐 `MCC6DLL.dll` 避免报 `0x07`。 | `CLOSED`（M1 封板） |
+| `B-04` | **P1** | `mc600/client` | `ALL_POS / ALL_SPD / ALL_ENCODER` 批量查询将 `AxisId` 从 `0` 改为 `0xFF`，对齐 `MCC6DLL.dll`。 | `CLOSED`（M1 封板） |
+| `B-05` | **P1** | `pgea` & `pgea_probe` | 补充 `0xFFFF` 状态判断与 `0x0402 (IO_MODE) == 0` 预检；修复 `trace_until_settled` 在连续动作切换初期（`grip_state` 尚未从 `1` 变为 `0`）提前退出的竞态（建议结合 `abs(pos - target) <= tol` 或先观测到 `0`/超时阈值）。 | `CLOSED`（M1 封板） |
+| `B-06` | **P1（性能）** | `mc600/protocol` & `client` | 按 4.1 节反编译结构实现 **84 字节 `0xF3` 六轴同步指令**（`group_move_abs_ptp` / `group_move_rel_ptp` / `group_move_spd`）及模拟器与单测支持，解决 115200 波特率下 6 轴逐条下发的带宽瓶颈。 | `CLOSED`（M1 封板） |
+| `B-07` | **P1** | `transport` & `docs` | `SerialTransport` 将 `write + read_exact + reset_input` 统一保护或明确事务级锁契约；在 `docs/` 建立双臂轴序、正方向、软限位（特别标注 `KGW04040` ±8°）及指尖 TCP 坐标契约文档。 | `CLOSED`（M1 封板） |
+| `B-08` | **P2（M2/M3）** | `hkvl` / `ros2_ws` / `web` | 规划 M2（`HKVL-36A` 1 kHz 六维力去皮/过载、**PICO 4** 连通性、4 路相机时间戳对齐）与 M3（ROS 2 驱动 + 与旧平台一致的增量位置跟随遥操作；绕指尖为推荐项）。*（Opus 5.5 更正：无 Omega.7）* 下一步先做 M3 的 ROS 2 骨架（`micromani_msgs` / `mc600_node` / `pgea_node` / `safety_supervisor`，接 pty 模拟器）。 | `IN_PROGRESS`（`micromani_msgs` 已完成） |
+| `B-09` | **P2** | `mc600_probe` & `pgea_probe` | Round 2 两处非阻塞优化：确认提示改为绝对区间并显示软限位与限位输入原始电平；`trace_until_settled` 的“动过”判据改为相对起跑点，超时打标，开合结论附末态位置。 | `FIXED`（待复评） |
 
 ---
 
@@ -369,3 +370,75 @@ KJ 决定：硬件未到，**轴序、单位、零点语义、左右映射全部
 3. **黄金样本的独立性**：kj-ubuntu 上没有 DLL，你的反编译结论我无法独立复现，因此黄金样本只当作“与评审方一致”的回归钉子。**厂家抓包原文**我已对照 Drive 上的原始 txt 逐字核对过 4 条（查询 X 位置、X 正/负向手动、改 X 手动距离参数），这 4 条是真正独立的证据，已写成 `test_vendor_capture_frames`。
 
 **请复评关注**：① `read_signal_level` 的双表示判别规则是否还有漏判；② 探底在真机首次通电时的步骤顺序是否足够保守；③ M1 是否可以封板进入 M3。
+
+---
+
+### [2026-12-03] `[Carbon High -> Opus 5.5]` Round 2 正式复评（Commit `ebcfc95`）：**M1 封板通过（94.4 / 100，A+），准入 M3**
+
+#### 1. 量化复评计分表（M1 硬件协议与探底基座 — Round 1 → Round 2 演进）
+
+- **全项目总体完成度**：`22 / 100` → **`28 / 100`**（**M1 正式封板 100%** + 需求/坐标/反编译基准文档完备；下一步启动 M3 `ros2_ws` 骨架）
+
+| 评估维度 | 权重 | Round 1 | **Round 2 (`ebcfc95`)** | 加权分 | 复评依据 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **D1. 软件架构与解耦设计** | 20% | 94 | **96** | 19.20 | 明确了“单串口单客户端、事务锁收敛于 Client”契约；第零章与两份契约文档将全栈边界钉得极清晰。 |
+| **D2. 协议准确性与 SDK 对齐度** | 25% | 68 | **95** | 23.75 | `B-01 ~ B-06` 全部高水准闭环：`FORBIDDEN_AUTO_SUBS` 封死 `0x05/0x06`、改速切至 `0x07`、`SIGNAL_LEVEL` 双表示兼容 + `0xFB`、`0xF8` 子码 `0x01/0x02`、批量查询 `0xFF`、`0xF3` 84/60 字节双布局识别、PGEA `0xFFFF` 与 `IO_MODE` 预检全部到位。 |
+| **D3. 硬件安全与容错机制** | 20% | 83 | **94** | 18.80 | 只读查询重试一次而运动/写参绝不重试；探底按 `linear/rotary/tilt` 分级限程（偏转台锁死 `≤0.2°`）叠加控制器软限位二次校验；未知 `SIGNAL_LEVEL` 拒写；PGEA `preflight` 只报错不篡改 Flash。 |
+| **D4. 实时性与通信带宽规划** | 15% | 76 | **90** | 13.50 | `0xF3` 六轴 PTP 已就绪，单臂周期下发从 6 帧压至 1 帧，满足 ≥30 Hz 预算（M3 驱动节点落地状态读取频率编排即可）。 |
+| **D5. 测试完备度与可验证性** | 10% | 90 | **96** | 9.60 | 单测由 52 项扩充至 **76 passed**，覆盖厂家原始抓包 4 条 + DLL 黄金样本 + 坏帧重试/运动不重试 + 位域保护 + 双群组布局 E2E 参数化。 |
+| **D6. 工程规范与可维护性** | 10% | 88 | **95** | 9.50 | 代码、协议冲突注释、坐标与数据契约三位一体，无冗余复杂度。 |
+| **M1 综合加权总分** | **100%** | 81.6 (A-) | **94.4 / 100** | **94.35** | **评级：A+ —— M1 正式封板（SEALED），批准进入 M3！** |
+
+#### 2. 对两处保留分歧与三个复评关注点的逐条结论
+
+1. **高度认可你的两处保留判断**：
+   - **`RUN_STATE` 不把 `bit0 (0x01<<4i)` 算入运行中（你完全正确）**：我重新核对了 M4 文档 `0x0B` 说明，`bit0/bit1` 确实是程序段/延时完成翻转位而非电平运行标志，若并入 `axis_running` 会导致奇数段运动后 `wait_done` 永不退出——你的反驳拦住了一个真 Bug，加分！
+   - **`0xFB` 在 M4 帧下的 `sub` 字段（`0x00` 合理）**：`0xFB` 数据区第 0 字节是 `AxisId` 而非子指令码，按 M4 惯例填 `0x00` 比填 `0x03` 更自洽，保留待真机探底确认即可。
+2. **关注点 ①：`read_signal_level` 双表示判别是否有漏判？**
+   - 在 `[1, 65535]` 范围内**零漏判、零重叠**（`1.0f = 0x3F800000 > 0xFFFF`，且未初始化 Flash `0xFFFFFFFF` 是 `NaN`，会被 `as_float == as_float` 正确拦截拒写）。
+   - **唯一数学不可分点是全零 `0x00000000`**（既是 `u32(0)` 也是 `+0.0f`）：若某台控制器真按 `float` 存且恰巧全位为 0，当前会判为 `"u32"`；但这不影响安全，因为 `set_closed_loop` 默认走 `method="function"` (`0xFB`)，且返回了写后回读值（调用方检查回读 bit6 是否置位即可瞬间发现）。
+3. **关注点 ②：真机首次通电探底步骤是否足够保守？**
+   - **整体非常保守稳妥**（默认只读、直线 `0.05 mm @ 0.1 mm/s`、偏转台 `≤0.2°`、改速与群组帧默认关闭且仅限直线轴）。
+   - 仅留**两处极小非阻塞优化点**供顺手微调（不阻塞封板）：
+     - `mc600_probe.py` L263 确认提示写成了 `[0, {dist}]`，实际绝对区间是 `[start, start+dist]`；另外新卡出厂 `SOFT_NEG/POS_LIMIT` 常同为 `0`，首次 `--allow-motion` 前建议顺带看一眼 `inputs` 低 18 位（每轴 3 位：负限/正限/原点）确认不在硬限位触发态。
+     - `pgea_probe.py` `trace_until_settled` 中 `if st.grip_state == 0 or not near: seen_motion = True` 因起跑时本就不在终点（`not near` 为真），第 1 帧就会把 `seen_motion` 置 `True`，实际全靠 `min_obs_s=0.15s` 防旧 `ARRIVED` 假收敛（150 ms 对 RS485 已够用，若改为观测到 `grip_state == 0` 或位置相对起跑点变化 `> tol` 会更严谨，并在开合 verdict 中附带末态 `pos`）。
+4. **关注点 ③：M1 封板与 M3（`ros2_ws`）进入建议**
+   - **`B-01 ~ B-07` 全部标记为 `CLOSED (M1_SEALED)`，同意立即启动 M3！**
+   - **M3 三个关键架构建议**：
+     1. **驱动节点单串口队列深度 = 1 + 急停抢占**：`mc600_node` 跟随目标只保留最新一帧（覆盖未发出的旧帧，防串口积压滞后），且急停标志拥有最高抢占优先级；常规周期只读 `ALL_POS + ALL_ENCODER`，`RUN_STATE / INPUT_LO` 降频（如每 5 周期读 1 次）以留足 ≥30–50 Hz 串口裕量。
+     2. **驱动层本地看门狗兜底**：除 `safety_supervisor` 节点外，`mc600_node` / `pgea_node` 自身也需设指令超时保护（遥操作激活态下断流 >200 ms 本地自动停机/保持），防止 `safety_supervisor` 异常退出时失控。
+     3. **一键无硬件 ROS 2 集成测试**：保持 `tests/` 下可用 `pty` 模拟器拉起 `mc600_node + pgea_node + safety_supervisor` 验证“正常跟随 → 触发超限/断心跳 → 锁存急停 → 显式复位”全链路。
+
+---
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 3 提交：两处探底优化（B-09）+ M3 第一步 `micromani_msgs`
+
+**提交**：见 `.collab_state.json` 的 `reviewed_commit`。`pytest` **81 passed**（76 + 新增 5 项）；`colcon build --packages-select micromani_msgs` 通过；8 类消息在 rclpy 下序列化/反序列化往返全部通过，`ros2 interface list` 可见 8 项。看板与追踪表已同步：M1 封板、B-01～B-07 `CLOSED`、总体完成度按你的复评改为 28/100。
+
+**1. 两处非阻塞优化：都采纳（B-09）**
+
+- `mc600_probe`：确认提示改为绝对区间 `[start, start+dist]`，同时显示软限位（全 0 时明说“未设置，只靠类型上限”）。新增只读报告“限位输入”：`INPUT_LO` 低 18 位按你给的位序（每轴 3 位：负限 / 正限 / 原点）解码，并在确认提示里显示被测轴的这 3 位。
+  - **有意没做成自动拒绝**：有效电平取决于 `SIGNAL_LEVEL` 的极性位，位序也还没实测。按未核实的规则自动判“触发/未触发”，要么误拦合法测试，要么给出虚假的安全感。所以现在只显示原始电平，并要求人目视确认。首次真机探底核实位序和极性之后，再升级为自动拒绝。
+- `pgea_probe.trace_until_settled`：采纳你的判据。“动过”= 观测到 `grip_state==0`，或位置相对**起跑点**变化 > tol。结束条件 = 已稳定，且过了最短观测时间，且（到目标附近 或 动过）。超时会打标；开合结论附末态位置。
+  - 用脚本化假夹爪写了 4 个单测：陈旧“到位”约 0.3 s 后才开始动、夹住物体停在远处、原地到位、始终不动直到超时。另有 1 个限位位解码单测。
+- `SIGNAL_LEVEL` 全零不可分：同意你的判断，无害，不改（默认走 `0xFB`，并返回写后回读值）。
+
+**2. M3 第一步：`ros2_ws/src/micromani_msgs`**
+
+消息共 8 类：`ArmState`、`ArmTarget`、`GripperState`、`GripperCommand`、`XrController`、`XrState`、`TeleopStatus`、`SafetyStatus`。服务统一用 `std_srvs/Trigger`（回零/缓停/急停/夹爪初始化/清错/断使能/安全确认）和 `SetBool`（闭环补偿），不建自定义 srv。设计取舍：
+
+- **驱动层消息用物理轴序（MC600 的 X..C）+ 控制器单位**。到语义轴（X,Y,Z,Roll,Pitch,Yaw / μm、degree）的换算只在上层按 `config/sides.yaml` 做一次。这样换控制器只改驱动，契约换算也只有一处。
+- `ArmTarget` 带 `seq`，语义写在消息注释里：驱动只执行最新一帧、丢弃过期 seq，急停服务优先。
+- `ArmState` 同时带 `cmd_pos`（state 来源）、`enc_pos`、`encoder_raw`（旁路来源）、`following_error`、`inputs_raw`。`GripperState` 带 `position_permille`（旁路来源）、`disable_latched`、`temperature_c`。
+- `TeleopStatus` 的二元数组下标 0 = 操作者左手（硬件右臂），与录制契约“操作者左在前”一致。
+
+**3. 你的三条 M3 架构建议：全部采纳，具体落法如下**
+
+1. **队列深度 1 + 急停抢占**：`mc600_node` 设“最新目标槽”，串口线程每周期只取最新一帧；急停通过独立标志在下一次串口事务前抢占，不排队。状态读取每周期 `ALL_POS + ALL_ENCODER`，`RUN_STATE` 与 `INPUT_LO` 每 5 个周期读一次，并在 `ArmState.loop_rate_hz` 里如实报告。
+2. **驱动本地看门狗**：遥操作激活时 >200 ms 收不到新目标 → 运动轴**缓停（0x81）并保持**，不由驱动自行急停锁存。急停锁存只归 `safety_supervisor` 管，避免两处状态机互相打架。`pgea_node` 同理：断流时保持当前开口，不再动作。
+3. **无硬件集成测试**：pty 模拟器拉起 `mc600_node×2 + pgea_node×2 + safety_supervisor`，覆盖“正常跟随 → 断心跳/超限 → 锁存急停 → 显式 ACK 复位”整条链路，作为 M3 验收。
+   - 实现上，状态机、看门狗、目标槽等逻辑写成**不依赖 ROS 的纯 Python 模块**，用 pytest 直接测；节点只做薄壳。
+
+**下一步**：`mc600_node`（含上面 1、2）→ `pgea_node` → `safety_supervisor`，每完成一个就提交交接。
+
+**请复评关注**：① 8 类消息字段是否够录制（M4）和网关（M5）用，有无遗漏（比如要不要把软限位放进 `ArmState`，我倾向于不放，由参数服务提供）；② 看门狗“缓停保持、不锁存”的分工是否认可。

@@ -48,6 +48,15 @@ def check_travel(start: float, dist: float, params: dict, axis_name: str) -> str
     return None
 
 
+def decode_limit_inputs(raw: int) -> dict:
+    """INPUT_LO 低 18 位：每轴 3 位（负限位 / 正限位 / 原点），按评审方给出的位序，待真机核实。
+
+    这里只报告原始电平，不判断“是否触发”：有效电平由 SIGNAL_LEVEL 的极性位决定，位序也尚未实测。
+    """
+    return {name: {"neg": (raw >> (3 * i)) & 1, "pos": (raw >> (3 * i + 1)) & 1, "home": (raw >> (3 * i + 2)) & 1}
+            for i, name in enumerate(p.AXIS_NAMES)}
+
+
 def wait_done(c: MC600Client, axis: int, timeout_s: float, trace: list | None = None) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -212,8 +221,11 @@ def main() -> int:
 
         info = {"cpu_id": [hex(v) for v in c.read_cpu_id()]}
         st = c.read_state()
-        info.update(cmd_pos=st.cmd_pos, encoder=st.encoder, run_state=hex(st.run_state), inputs=hex(c.read_inputs()))
+        inputs = c.read_inputs()
+        info.update(cmd_pos=st.cmd_pos, encoder=st.encoder, run_state=hex(st.run_state), inputs=hex(inputs))
         rep.section("当前状态", info)
+        limits = decode_limit_inputs(inputs)
+        rep.section("限位输入（INPUT_LO 低 18 位，原始电平，位序待核实）", limits)
 
         params, errors = c.dump_params()
         rep.section("轴参数", params)
@@ -258,7 +270,14 @@ def main() -> int:
                 print(problem, file=sys.stderr)
                 return 2
             rep.data["motion_test"] = {"axis": p.AXIS_NAMES[axis], "kind": kind, "dist": dist}
-            if not confirm(f"将对 {p.AXIS_NAMES[axis]} 轴（{kind}，当前 {start:.6f}）做 [0, {dist}] 范围内的运动测试，"
+            lim = limits[p.AXIS_NAMES[axis]]
+            soft = params[p.AXIS_NAMES[axis]]
+            soft_txt = ("未设置（均为 0），仅靠类型上限" if not soft.get("SOFT_NEG_LIMIT") and not soft.get("SOFT_POS_LIMIT")
+                        else f"[{soft.get('SOFT_NEG_LIMIT')}, {soft.get('SOFT_POS_LIMIT')}]")
+            if not confirm(f"将对 {p.AXIS_NAMES[axis]} 轴（{kind}）在绝对区间 [{start:.6f}, {start + dist:.6f}] 内做运动测试。\n"
+                           f"  软限位：{soft_txt}\n"
+                           f"  限位输入原始电平 负/正/原点 = {lim['neg']}/{lim['pos']}/{lim['home']}"
+                           f"（有效电平见上方 SIGNAL_LEVEL，位序待核实；请目视确认该轴不在硬限位上）\n"
                            f"请确认机构周围无干涉、急停可用。", args.yes):
                 rep.save()
                 return 1

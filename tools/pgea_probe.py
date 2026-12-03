@@ -55,12 +55,16 @@ def trace_until_settled(g: PGEAGripper, target: int, timeout_s: float, tol: int 
                         min_obs_s: float = 0.15) -> list[dict]:
     """记录到动作结束。
 
-    修复 B-05 竞态：刚下发新目标的头几十毫秒里 grip_state 可能仍是上一个动作的“到位”，
-    因此必须先观测到“运动中”或“位置偏离目标”，或者已在目标附近停稳超过最短观测时间，才算结束。
+    修复 B-05 竞态：刚下发新目标的头几十毫秒里 grip_state 可能仍是上一个动作的“到位”。
+    结束条件：已稳定（settled）、过了最短观测时间，并且满足其一——
+      ① 已在目标附近（near）；② 确实动过（观测到 grip_state==0，或位置相对起跑点变化 > tol，
+         此时停在远处说明被物体挡住，属于正常的“夹住”）。
+    起跑时不在目标附近本身不算“动过”（Round 2 评审指出的问题），否则陈旧的“到位”会被当成结束。
     """
     rows: list[dict] = []
     t0 = time.monotonic()
-    seen_motion = False
+    start_pos: int | None = None
+    moved = False
     while time.monotonic() - t0 < timeout_s:
         st = g.read_state()
         el = time.monotonic() - t0
@@ -69,12 +73,17 @@ def trace_until_settled(g: PGEAGripper, target: int, timeout_s: float, tol: int 
         if not st.initialized:
             rows[-1]["note"] = "未初始化"
             break
+        if start_pos is None:
+            start_pos = st.position_permille
         near = abs(st.position_permille - target) <= tol
-        if st.grip_state == 0 or not near:
-            seen_motion = True
-        if st.settled and el >= min_obs_s and (seen_motion or near):
+        if st.grip_state == 0 or abs(st.position_permille - start_pos) > tol:
+            moved = True
+        if st.settled and el >= min_obs_s and (near or moved):
             break
         time.sleep(0.02)
+    else:
+        if rows:
+            rows[-1]["note"] = "超时"
     return rows
 
 
@@ -138,8 +147,8 @@ def main() -> int:
                 g.move_to(1000, args.force, 50)
                 open_trace = trace_until_settled(g, 1000, 5.0)
                 rep.section("2. 开合曲线", {"close": close_trace, "open": open_trace})
-                rep.verdict("开合", f"闭合 {close_trace[-1]['t']} s / 张开 {open_trace[-1]['t']} s，"
-                            f"末态夹持状态 {close_trace[-1]['grip']}")
+                rep.verdict("开合", f"闭合 {close_trace[-1]['t']} s（末态 {close_trace[-1]['pos']}‰，夹持状态 "
+                            f"{close_trace[-1]['grip']}）/ 张开 {open_trace[-1]['t']} s（末态 {open_trace[-1]['pos']}‰）")
 
                 # 3. 断使能：直接写寄存器（绕过本端锁存），验证电爪本体确实不响应
                 pos_before = g.read_state().position_permille
