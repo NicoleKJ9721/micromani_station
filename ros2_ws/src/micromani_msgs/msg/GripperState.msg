@@ -8,7 +8,7 @@ uint8 GRIP_NOT_INITIALIZED = 255
 
 uint8 THERMAL_NORMAL = 0
 uint8 THERMAL_DERATED = 1          # 已降力
-uint8 THERMAL_RELEASED = 2         # 已松开并拒收指令，降温后自动恢复
+uint8 THERMAL_PROTECT = 2          # 过热保护：拒收指令，默认原地最小力保持（可配置为张开）；降温后自动恢复
 
 std_msgs/Header header
 string side

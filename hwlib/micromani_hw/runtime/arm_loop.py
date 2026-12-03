@@ -4,6 +4,8 @@
   1. 急停抢占：有急停请求就先对 6 轴逐一急停，丢弃待发目标，本周期不再发任何运动指令
      （包括本周期读状态期间才到达的目标——Round 4 评审指出的同周期重启竞态）。
      安全状态为 ESTOP_LATCHED 时（set_estop_latched），驱动拒收目标、不发运动指令；锁存真源仍是 safety_supervisor。
+     另外，任何急停请求之后 estop_gate_s 秒内本地同样拒收目标，且这段时间里迟到的非锁存安全状态不能提前打开闸门
+     （Round 5 评审：DDS 不保证急停服务与 /safety/status 话题的先后顺序）。
   2. 读状态：每周期读 ALL_POS + ALL_ENCODER；RUN_STATE 与 INPUT_LO 每 slow_every 个周期读一次。
   3. 看门狗：遥操作激活时，超过 watchdog_s 没收到新目标 → 对正在运动或自上次停止后下发过目标的轴
      缓停一次并保持（边沿触发：没有需要停的轴就什么都不发，保持期间不重复发）。
@@ -51,6 +53,7 @@ class ArmLoopConfig:
     send_mode: str = "per_axis"               # "per_axis" | "group"（群组帧布局经探底确认后再开）
     group_layout: str = p.GROUP_LAYOUT_DLL84
     dedupe_eps: float = 1e-9
+    estop_gate_s: float = 0.5                 # 急停请求后本地拒收目标的时间
 
 
 @dataclass
@@ -87,6 +90,7 @@ class ArmLoop:
         self._slow_stop_req = threading.Event()
         self._teleop_active = False
         self._estop_latched = False
+        self._gate_until = float("-inf")
         self._last_target_t = clock()
         self._holding = False
         self._last_sent: list[float | None] = [None] * p.NUM_AXES
@@ -107,7 +111,7 @@ class ArmLoop:
     def submit(self, target: Target) -> bool:
         """放入最新目标槽。seq 不大于已接受值的帧丢弃；未发出的旧帧被覆盖。"""
         with self._lock:
-            if self._estop_latched:
+            if self._gate_closed(self.clock()):
                 self.stats["targets_while_latched"] += 1
                 return False
             if target.seq <= self._accepted_seq:
@@ -122,7 +126,13 @@ class ArmLoop:
             return True
 
     def request_estop(self) -> None:
+        with self._lock:
+            self._gate_until = self.clock() + self.cfg.estop_gate_s
+            self._pending = None
         self._estop_req.set()
+
+    def _gate_closed(self, now: float) -> bool:
+        return self._estop_latched or now < self._gate_until
 
     def request_slow_stop(self) -> None:
         self._slow_stop_req.set()
@@ -171,7 +181,7 @@ class ArmLoop:
 
         if self._take_estop(peek=True):
             self._do_estop()
-        elif stopped_this_step or self._estop_latched:
+        elif stopped_this_step or self._gate_closed(now):
             if self._take_pending() is not None:       # 本周期刚停过 / 锁存中：在途目标一律丢弃
                 self.stats["targets_dropped_after_stop"] += 1
         else:

@@ -82,7 +82,9 @@ def test_pgea_node_end_to_end(stack):
     assert s.online and not s.initialized and s.grip_state == msgs.GripperState.GRIP_NOT_INITIALIZED
     assert s.loop_rate_hz > 20.0, s.loop_rate_hz
 
+    n_before = len(states)
     assert call(node, clients["initialize"]).success
+    assert len(states) - n_before >= 5                      # 初始化期间状态照常发布（不再阻塞循环）
     assert spin_until(node, lambda: states[-1].initialized, 3.0)
 
     # 闭合到 2 mm，模拟器在 4 mm 处夹到物体

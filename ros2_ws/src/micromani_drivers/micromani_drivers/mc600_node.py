@@ -10,13 +10,15 @@
   服务  /<side>/arm/set_closed_loop  std_srvs/SetBool（6 轴闭环补偿开关，走 0xFB）
 
 所有串口访问都在 ArmLoop 的循环线程里；回调只放请求、等结果。
+执行器为多线程：会阻塞等待的服务（set_closed_loop）放在单独回调组，不会拖住急停 / 安全状态回调（Round 5 评审）。
 """
 from __future__ import annotations
 
 import threading
 
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_srvs.srv import SetBool, Trigger
@@ -79,7 +81,8 @@ class MC600Node(Node):
         self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
         self.create_service(Trigger, f"{ns}/estop", self._srv_estop)
         self.create_service(Trigger, f"{ns}/stop", self._srv_stop)
-        self.create_service(SetBool, f"{ns}/set_closed_loop", self._srv_closed_loop)
+        self.create_service(SetBool, f"{ns}/set_closed_loop", self._srv_closed_loop,
+                            callback_group=MutuallyExclusiveCallbackGroup())   # 阻塞服务单独成组
 
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.loop.run, args=(1.0 / self.rate_hz, self._stop, self._publish),
@@ -164,8 +167,10 @@ class MC600Node(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = MC600Node()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:

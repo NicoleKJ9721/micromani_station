@@ -66,17 +66,35 @@ def test_stale_seq_rejected():
 
 
 def test_estop_preempts_pending_target():
-    loop, t, _, _ = make()
+    loop, t, _, clock = make()
     loop.submit(target(1, 0.5))
     loop.request_estop()
     snap = loop.step()
     assert manual_frames(t, p.ManualSub.ABS) == []
     assert sorted(a for _, a, _ in manual_frames(t, p.ManualSub.ESTOP)) == list(range(6))
     assert snap.stats["estops"] == 1
-    # 急停不在驱动层锁存：之后的新目标照常执行（锁存归 safety_supervisor）
-    loop.submit(target(2, 0.1))
+    assert not loop.submit(target(2, 0.1))               # 急停后 estop_gate_s 内本地拒收
+    # 驱动层不长期锁存：闸门过后新目标照常执行（长期锁存归 safety_supervisor）
+    clock.t = 0.6
+    assert loop.submit(target(3, 0.1))
     loop.step()
     assert manual_frames(t, p.ManualSub.ABS)
+
+
+def test_late_non_latched_status_cannot_reopen_gate_early():
+    """Round 5：急停服务先到、迟到的 TELEOP 状态后到，也不能在闸门时间内放行在途目标。"""
+    loop, t, _, clock = make(ArmLoopConfig(estop_gate_s=0.5))
+    loop.set_teleop_active(True)
+    loop.request_estop()
+    loop.step()
+    loop.set_estop_latched(False)                        # 迟到的非锁存状态
+    clock.t = 0.1
+    assert not loop.submit(target(5, 0.3))
+    loop.step()
+    assert manual_frames(t, p.ManualSub.ABS) == []
+    loop.set_estop_latched(True)                         # 监督节点的锁存随后到达：之后一直拒收
+    clock.t = 2.0
+    assert not loop.submit(target(6, 0.3))
 
 
 def test_state_read_cadence():
@@ -272,7 +290,7 @@ def test_target_arriving_during_estop_cycle_is_dropped():
     loop.request_estop()
     snap = loop.step()
     assert manual_frames(t, p.ManualSub.ABS) == []
-    assert snap.stats["targets_dropped_after_stop"] == 1
+    assert snap.stats["targets_dropped_after_stop"] + snap.stats["targets_while_latched"] == 1
     loop.step()
     assert manual_frames(t, p.ManualSub.ABS) == []                 # 被丢弃，不会下一周期补发
 

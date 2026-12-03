@@ -7,16 +7,21 @@
                                      ESTOP_LATCHED 上升沿以最小力保持当前位置并拒收指令）
   服务  /<side>/gripper/disable      std_srvs/Trigger（不排队，下一周期先锁存再断使能）
   服务  /<side>/gripper/enable       std_srvs/Trigger
-  服务  /<side>/gripper/initialize   std_srvs/Trigger（会先做 IO 模式 / 行程标定预检）
+  服务  /<side>/gripper/initialize   std_srvs/Trigger（预检 + 下发后立即返回循环，状态照常发布；服务线程等完成）
   服务  /<side>/gripper/clear_error  std_srvs/Trigger
+
+执行器为多线程：会阻塞等待的服务（enable / initialize / clear_error）放在单独回调组，
+不会拖住 disable 与安全状态回调（Round 5 评审）。启动时读 0x050F 同步断使能锁存。
 """
 from __future__ import annotations
 
 import math
 import threading
+import time
 
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_srvs.srv import Trigger
@@ -43,12 +48,20 @@ class PGEANode(Node):
             derate_c=float(self.declare_parameter("derate_c", 70.0).value),
             release_c=float(self.declare_parameter("release_c", 82.0).value),
             derate_force_pct=int(self.declare_parameter("derate_force_pct", 20).value),
+            overheat_action=self.declare_parameter("overheat_action", "hold").value,
             watchdog_s=float(self.declare_parameter("watchdog_s", 0.2).value),
         )
         self._transport = SerialTransport(port, baud, parity="N")
-        self.loop = GripperLoop(PGEAGripper(self._transport, slave=slave), cfg)
+        gripper = PGEAGripper(self._transport, slave=slave)
+        try:
+            if not gripper.sync_enable_state():
+                self.get_logger().warn("夹爪当前处于断使能状态（0x050F=0），已同步为本端锁存；需 enable 服务解除")
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f"读取使能状态失败：{exc}")
+        self.loop = GripperLoop(gripper, cfg)
+        self._last_snap: GripperSnapshot | None = None
         self.get_logger().info(f"{self.side}: {port} @ {baud}，从站 {slave}，{self.rate_hz} Hz；"
-                               f"降力 {cfg.derate_c} ℃ / 松开 {cfg.release_c} ℃")
+                               f"降力 {cfg.derate_c} ℃ / 过热保护 {cfg.release_c} ℃（{cfg.overheat_action}）")
 
         ns = f"/{self.side}/gripper"
         self.pub = self.create_publisher(GripperState, f"{ns}/state", 10)
@@ -56,10 +69,12 @@ class PGEANode(Node):
         self.create_subscription(GripperCommand, f"{ns}/command", self._on_command, latest)
         self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
         self.create_service(Trigger, f"{ns}/disable", self._srv_disable)
-        self.create_service(Trigger, f"{ns}/enable", self._call_srv(lambda g: g.enable(), "已使能"))
-        self.create_service(Trigger, f"{ns}/initialize",
-                            self._call_srv(lambda g: g.initialize(wait_s=5.0), "初始化完成", timeout=8.0))
-        self.create_service(Trigger, f"{ns}/clear_error", self._call_srv(lambda g: g.clear_error(), "已清错"))
+        slow = MutuallyExclusiveCallbackGroup()                 # 阻塞服务单独成组
+        self.create_service(Trigger, f"{ns}/enable", self._call_srv(lambda g: g.enable(), "已使能"),
+                            callback_group=slow)
+        self.create_service(Trigger, f"{ns}/initialize", self._srv_initialize, callback_group=slow)
+        self.create_service(Trigger, f"{ns}/clear_error", self._call_srv(lambda g: g.clear_error(), "已清错"),
+                            callback_group=slow)
 
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.loop.run, args=(1.0 / self.rate_hz, self._stop, self._publish),
@@ -79,6 +94,24 @@ class PGEANode(Node):
         resp.success, resp.message = True, "断使能已提交（下一周期先锁存再写 0x050F=0）"
         return resp
 
+    def _srv_initialize(self, _req, resp):
+        """循环里只做预检 + 下发（立即返回），这里在服务线程等快照显示初始化完成。"""
+        fut = self.loop.call_in_loop(lambda g: g.start_initialize())
+        try:
+            fut.result(timeout=2.0)
+        except Exception as exc:  # noqa: BLE001
+            resp.success, resp.message = False, f"初始化未下发：{exc}"
+            return resp
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 8.0:
+            s = self._last_snap
+            if s is not None and s.stamp > t0 and s.initialized:
+                resp.success, resp.message = True, "初始化完成"
+                return resp
+            time.sleep(0.05)
+        resp.success, resp.message = False, "初始化超时（8 s）"
+        return resp
+
     def _call_srv(self, fn, ok_text: str, timeout: float = 2.0):
         def handler(_req, resp):
             fut = self.loop.call_in_loop(fn)
@@ -93,6 +126,7 @@ class PGEANode(Node):
 
     # ------------------------------------------------------------ 发布（循环线程调用）
     def _publish(self, s: GripperSnapshot) -> None:
+        self._last_snap = s
         msg = GripperState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.side
@@ -125,8 +159,10 @@ class PGEANode(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = PGEANode()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:

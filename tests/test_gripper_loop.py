@@ -86,50 +86,106 @@ def test_disable_latches_even_if_bus_fails():
     assert not loop.submit(GripperCommand(1.0))
 
 
-def test_thermal_derate_then_release_then_recover():
+def test_thermal_derate_then_protect_hold_then_recover():
+    """默认 overheat_action="hold"：夹住时原地最小力保持，不张开（Round 5 评审：防微器件掉落）。"""
     cfg = GripperLoopConfig(temp_every=1, derate_c=70, release_c=82, hysteresis_c=5, derate_force_pct=20)
-    loop, t, sim, _ = make(cfg)
-    loop.submit(GripperCommand(4.0, 60, 50))
+    loop, t, sim, clock = make(cfg, object_width_permille=400)
+    loop.submit(GripperCommand(2.0, 60, 100))
     loop.step()
-    assert motion_writes(t)[-1] == (60, 400, 50)
+    clock.t = 1.5                                       # 在 400‰ 夹住
+    loop.step()
+    assert motion_writes(t)[-1] == (60, 200, 100)
 
     sim._temp = 75.0
     snap = loop.step()
     assert snap.thermal == Thermal.DERATED
-    assert motion_writes(t)[-1] == (20, 400, 50)        # 立即以降低后的力重发当前目标
-    loop.submit(GripperCommand(3.0, 80, 50))
-    loop.step()
-    assert motion_writes(t)[-1] == (20, 300, 50)        # 之后的指令也被限力
+    assert motion_writes(t)[-1] == (20, 200, 100)       # 立即以降低后的力重发当前目标
     assert "降力" in loop.step().fault_text
 
     sim._temp = 85.0
     snap = loop.step()
-    assert snap.thermal == Thermal.RELEASED and "松开" in snap.fault_text
-    assert motion_writes(t)[-1] == (20, 1000, 20)       # 张开、最小力
+    assert snap.thermal == Thermal.PROTECT and "原地最小力保持" in snap.fault_text
+    assert motion_writes(t)[-1] == (20, 400, 20)        # 当前开口、最小力，不张开
     assert not loop.submit(GripperCommand(2.0))
 
-    sim._temp = 66.0                                    # 未低于 70-5：仍保持松开
-    assert loop.step().thermal == Thermal.RELEASED
+    sim._temp = 66.0                                    # 未低于 70-5：仍保护
+    assert loop.step().thermal == Thermal.PROTECT
     sim._temp = 60.0
     assert loop.step().thermal == Thermal.NORMAL
     assert loop.submit(GripperCommand(2.0, 50, 50))
 
 
-def test_estop_latched_holds_current_position_with_min_force():
+def test_thermal_protect_open_option():
+    cfg = GripperLoopConfig(temp_every=1, overheat_action="open")
+    loop, t, sim, _ = make(cfg)
+    loop.submit(GripperCommand(4.0, 60, 50))
+    loop.step()
+    sim._temp = 85.0
+    snap = loop.step()
+    assert snap.thermal == Thermal.PROTECT and "已张开" in snap.fault_text
+    assert motion_writes(t)[-1] == (20, 1000, 20)
+
+
+def test_estop_while_moving_stops_instead_of_resending_old_position():
     loop, t, sim, clock = make()
     loop.submit(GripperCommand(2.0, 60, 100))
     loop.step()
-    clock.t = 0.7                                       # 合到一半
+    clock.t = 0.7                                       # 合到一半，仍在运动
     loop.set_estop_latched(True)
     loop.step()
-    force, pos, _ = motion_writes(t)[-1]
-    assert force == 20 and 200 < pos < 1000
-    n = len(motion_writes(t))
+    assert single_writes(t, Reg.BRAKE_STOP) == [1]
+    assert len(motion_writes(t)) == 1                   # 没有用旧位置再发目标
     assert not loop.submit(GripperCommand(1.0))
     loop.step()
-    assert len(motion_writes(t)) == n                   # 只保持一次，不重复
+    assert single_writes(t, Reg.BRAKE_STOP) == [1]      # 只处理一次
     loop.set_estop_latched(False)
     assert loop.submit(GripperCommand(1.0))
+
+
+def test_estop_while_grasped_holds_at_min_force():
+    loop, t, _, clock = make(object_width_permille=400)
+    loop.submit(GripperCommand(2.0, 60, 100))
+    loop.step()
+    clock.t = 1.5
+    loop.step()                                         # 已夹住
+    loop.set_estop_latched(True)
+    loop.step()
+    assert motion_writes(t)[-1] == (20, 400, 20)
+
+
+def test_estop_hold_skipped_when_not_initialized():
+    clock = FakeClock()
+    sim = PGEASim(clock=clock)
+    t = LoopbackTransport(sim.feed)
+    loop = GripperLoop(PGEAGripper(t, slave=1), clock=clock)
+    loop.set_estop_latched(True)
+    loop.step()
+    assert motion_writes(t) == [] and single_writes(t, Reg.BRAKE_STOP) == []
+
+
+def test_start_initialize_is_non_blocking():
+    clock = FakeClock()
+    sim = PGEASim(clock=clock)
+    t = LoopbackTransport(sim.feed)
+    loop = GripperLoop(PGEAGripper(t, slave=1), clock=clock)
+    fut = loop.call_in_loop(lambda g: g.start_initialize())
+    snap = loop.step()
+    fut.result(timeout=0)                               # 立即返回，不在循环里等
+    assert not snap.initialized
+    clock.t = 0.2
+    assert not loop.step().initialized                  # 初始化期间照常出状态
+    clock.t = 1.0
+    assert loop.step().initialized
+
+
+def test_sync_enable_state_latches_when_hardware_disabled():
+    clock = FakeClock()
+    sim = PGEASim(clock=clock)
+    sim.regs[Reg.SYSTEM_ENABLE] = 0                     # 节点重启前已断使能、夹爪未断电
+    g = PGEAGripper(LoopbackTransport(sim.feed), slave=1)
+    assert g.sync_enable_state() is False and g.disabled_latched
+    loop = GripperLoop(g, clock=clock)
+    assert not loop.submit(GripperCommand(3.0))
 
 
 def test_watchdog_flags_only_without_bus_traffic():

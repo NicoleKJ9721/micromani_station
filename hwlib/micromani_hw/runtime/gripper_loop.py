@@ -6,9 +6,14 @@
   2. 读状态：每周期读 0x0200–0x0205；温度每 temp_every 个周期读一次。
   3. 过热保护（对应旧平台“夹爪发烫”）：
        温度 ≥ derate_c   → DERATED：之后所有指令的力上限压到 derate_force_pct，并立即以当前目标重发一次；
-       温度 ≥ release_c  → RELEASED：张开到 release_permille（最小力）并告警，拒收指令；
+       温度 ≥ release_c  → PROTECT：拒收指令，并按 overheat_action 处理——
+                             "hold"（默认）：保护性保持（见下），不张开，避免微器件掉落（Round 5 评审）；
+                             "open"：张开到 release_permille（最小力）；
        温度 < derate_c − hysteresis_c 才回到 NORMAL。阈值都低于夹爪本体 90 ℃ 报警。
-  4. 急停锁存跟随（ESTOP_LATCHED 上升沿）：在当前位置以最小力保持一次，锁存期间拒收指令。
+       PROTECT 由 safety_supervisor 作为急停源联动双臂急停。
+  4. 急停锁存跟随（ESTOP_LATCHED 上升沿）：保护性保持一次，锁存期间拒收指令。
+     保护性保持：未初始化 → 不动；运动中 → 0x0502 停止（不用旧位置发目标，避免回退微动）；
+                 夹住 → 在当前开口以最小力重发（消除堵转过盈、降电流）；其他 → 不动。
   5. 看门狗：遥操作激活且自上次指令以来超过 watchdog_s → 只置 watchdog_holding。
      夹爪本身就停在上一个目标，不需要发任何指令（边沿语义，无串口流量）。
   6. 执行排队的一次性调用（使能、初始化、清错等）。
@@ -24,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from ..pgea.gripper import GripperDisabledError, GripperState, PGEAGripper
+from ..pgea.registers import GripState
 
 FAULT_OK = 0
 FAULT_COMM = 1
@@ -33,7 +39,7 @@ GRIP_NOT_INITIALIZED_MSG = 255   # GripperState.msg 用 uint8；寄存器里是 
 class Thermal(enum.IntEnum):
     NORMAL = 0
     DERATED = 1
-    RELEASED = 2
+    PROTECT = 2      # 过热保护：拒收指令（默认原地保持，可配置为张开）
 
 
 @dataclass
@@ -51,7 +57,8 @@ class GripperLoopConfig:
     hysteresis_c: float = 5.0
     derate_force_pct: int = 20
     min_force_pct: int = 20
-    release_permille: int = 1000
+    overheat_action: str = "hold"   # "hold" | "open"
+    release_permille: int = 1000    # overheat_action == "open" 时张开到的位置
     hold_speed_pct: int = 20
     watchdog_s: float = 0.2
     max_consecutive_errors: int = 3
@@ -107,13 +114,13 @@ class GripperLoop:
         self._rate = 0.0
         self._calls: list[tuple[Callable[[PGEAGripper], object], Future]] = []
         self.stats = {"commands_accepted": 0, "commands_superseded": 0, "commands_sent": 0,
-                      "commands_refused": 0, "disables": 0, "thermal_derates": 0, "thermal_releases": 0,
+                      "commands_refused": 0, "disables": 0, "thermal_derates": 0, "thermal_protects": 0,
                       "comm_errors": 0}
 
     # ------------------------------------------------------------ 任意线程可调用
     def submit(self, cmd: GripperCommand) -> bool:
         with self._lock:
-            if self._estop_latched or self.g.disabled_latched or self._thermal == Thermal.RELEASED:
+            if self._estop_latched or self.g.disabled_latched or self._thermal == Thermal.PROTECT:
                 self.stats["commands_refused"] += 1
                 return False
             if self._pending is not None:
@@ -168,7 +175,7 @@ class GripperLoop:
         cmd = self._take_pending()
         if cmd is not None:
             if self._disable_req.is_set() or self.g.disabled_latched or self._estop_latched \
-                    or self._thermal == Thermal.RELEASED:
+                    or self._thermal == Thermal.PROTECT:
                 self.stats["commands_refused"] += 1
             else:
                 self._holding = False
@@ -234,13 +241,17 @@ class GripperLoop:
         if self._temp is None:
             return
         t = self._temp
-        if t >= self.cfg.release_c and self._thermal != Thermal.RELEASED:
-            self._thermal = Thermal.RELEASED
-            self.stats["thermal_releases"] += 1
+        if t >= self.cfg.release_c and self._thermal != Thermal.PROTECT:
+            self._thermal = Thermal.PROTECT
+            self.stats["thermal_protects"] += 1
             self._drop_pending()
-            if not self.g.disabled_latched:
+            if self.g.disabled_latched:
+                pass
+            elif self.cfg.overheat_action == "open":
                 self._guard(self.g.move_to, self.cfg.release_permille, self.cfg.min_force_pct,
                             self.cfg.hold_speed_pct, force_resend=True)
+            else:
+                self._protective_hold()
         elif self.cfg.derate_c <= t < self.cfg.release_c and self._thermal == Thermal.NORMAL:
             self._thermal = Thermal.DERATED
             self.stats["thermal_derates"] += 1
@@ -249,14 +260,24 @@ class GripperLoop:
         elif t < self.cfg.derate_c - self.cfg.hysteresis_c and self._thermal != Thermal.NORMAL:
             self._thermal = Thermal.NORMAL
 
+    def _protective_hold(self) -> None:
+        st = self._state
+        if st is None or not st.initialized or self.g.disabled_latched:
+            return
+        if st.grip_state == GripState.MOVING:
+            self._guard(self.g.stop)                    # 运动中：规划停止，不用旧位置发目标
+        elif st.grip_state == GripState.GRASPED:
+            self._guard(self.g.move_to, st.position_permille, self.cfg.min_force_pct,
+                        self.cfg.hold_speed_pct, force_resend=True)
+
     def _estop_hold(self) -> None:
         with self._lock:
             need = self._estop_latched and not self._estop_hold_done
-            if need:
-                self._estop_hold_done = True
-        if need and self._state is not None and not self.g.disabled_latched:
-            self._guard(self.g.move_to, self._state.position_permille, self.cfg.min_force_pct,
-                        self.cfg.hold_speed_pct, force_resend=True)
+        if not need or self._state is None:
+            return                                      # 还没读到状态：下周期再处理
+        self._protective_hold()
+        with self._lock:
+            self._estop_hold_done = True
 
     def _watchdog(self, now: float) -> None:
         with self._lock:
@@ -288,8 +309,10 @@ class GripperLoop:
 
     def _snapshot(self, now: float) -> GripperSnapshot:
         st = self._state
+        protect = "已张开" if self.cfg.overheat_action == "open" else "已原地最小力保持"
         thermal_text = {Thermal.DERATED: f"温度 {self._temp} ℃：已降力至 {self.cfg.derate_force_pct}%",
-                        Thermal.RELEASED: f"温度 {self._temp} ℃：已松开并拒收指令，降温后自动恢复"}.get(self._thermal, "")
+                        Thermal.PROTECT: f"温度 {self._temp} ℃：过热保护，{protect}并拒收指令，降温后自动恢复"
+                        }.get(self._thermal, "")
         fault = "；".join(x for x in (self._fault_text, thermal_text) if x)
         last_force = self._force_cap(self._last_cmd.force_pct) if self._last_cmd else 0
         return GripperSnapshot(

@@ -116,10 +116,16 @@ class PGEAGripper:
             raise GripperConfigError("行程标定异常（0x0200=0xFFFF），需人工检查指尖后做完全初始化（0xA5）")
         return info
 
-    def initialize(self, *, full_calibration: bool = False, wait_s: float = 5.0) -> bool:
+    def start_initialize(self, *, full_calibration: bool = False) -> None:
+        """非阻塞初始化：只做预检并下发初始化指令；完成与否由调用方轮询 INIT_STATE（驱动循环照常发状态）。"""
         self._require_enabled()
         self.preflight()
         self.write(Reg.INIT, 0xA5 if full_calibration else 0x01)
+        self._last_cmd = None
+
+    def initialize(self, *, full_calibration: bool = False, wait_s: float = 5.0) -> bool:
+        """阻塞版（探底工具用）：下发后轮询到完成或超时。驱动节点请用 start_initialize。"""
+        self.start_initialize(full_calibration=full_calibration)
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             state = self.read(Reg.INIT_STATE)[0]
@@ -130,6 +136,14 @@ class PGEAGripper:
                 raise GripperConfigError("初始化结果：行程标定异常（0xFFFF）")
             time.sleep(0.05)
         return False
+
+    def sync_enable_state(self) -> bool:
+        """读 0x050F 同步本端断使能锁存：节点重启而夹爪未断电时，保证软硬件使能状态一致。返回是否使能。"""
+        enabled = self.read(Reg.SYSTEM_ENABLE)[0] == 1
+        if not enabled:
+            self._disabled_latched = True
+            self._last_cmd = None
+        return enabled
 
     @property
     def disabled_latched(self) -> bool:
