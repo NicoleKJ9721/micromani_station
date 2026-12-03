@@ -4,6 +4,7 @@
   订阅  /pico/state                 micromani_msgs/XrState（72–90 Hz，只取最新一帧）
   订阅  /safety/status              micromani_msgs/SafetyStatus（TELEOP / RECORDING 才输出）
   订阅  /<hw>/arm/state             micromani_msgs/ArmState（离合锚点取新鲜的 cmd_pos）
+  订阅  /<hw>/gripper/state         micromani_msgs/GripperState（夹爪对位接管：扳机开口先对上实际开口才跟随）
   发布  /<hw>/arm/target            micromani_msgs/ArmTarget（rate_hz 定时器；离合接合期间每周期发，含静止保持）
   发布  /<hw>/gripper/command       micromani_msgs/GripperCommand（扳机变化才发）
   发布  /teleop/status              micromani_msgs/TeleopStatus（档位、离合、旋转开关、实际频率）
@@ -25,7 +26,7 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 from micromani_hw.runtime.teleop import ControllerInput, SideConfig, TeleopConfig, TeleopMapper
-from micromani_msgs.msg import ArmState, ArmTarget, GripperCommand, SafetyStatus, TeleopStatus, XrState
+from micromani_msgs.msg import ArmState, ArmTarget, GripperCommand, GripperState, SafetyStatus, TeleopStatus, XrState
 
 ACTIVE_STATES = (SafetyStatus.TELEOP, SafetyStatus.RECORDING)
 
@@ -83,6 +84,7 @@ class TeleopMapperNode(Node):
         self._xr_t: float | None = None
         self._active = False
         self._arm: dict[str, tuple[float, list[float]]] = {}
+        self._grip: dict[str, tuple[float, float | None]] = {}
         self._seq = int(time.monotonic() * 1000) & 0x7FFFFFFF
         self._ticks: list[float] = []
 
@@ -93,6 +95,7 @@ class TeleopMapperNode(Node):
         self._arm_pub, self._grip_pub = {}, {}
         for hw in hw_sides:
             self.create_subscription(ArmState, f"/{hw}/arm/state", lambda m, h=hw: self._on_arm(h, m), latest)
+            self.create_subscription(GripperState, f"/{hw}/gripper/state", lambda m, h=hw: self._on_gripper(h, m), latest)
             self._arm_pub[hw] = self.create_publisher(ArmTarget, f"/{hw}/arm/target", latest)
             self._grip_pub[hw] = self.create_publisher(GripperCommand, f"/{hw}/gripper/command", 10)
         self._status_pub = self.create_publisher(TeleopStatus, "/teleop/status", 10)
@@ -113,6 +116,11 @@ class TeleopMapperNode(Node):
         with self._lock:
             self._arm[hw] = (time.monotonic(), list(m.cmd_pos)) if m.online else (0.0, [])
 
+    def _on_gripper(self, hw: str, m: GripperState) -> None:
+        usable = m.online and m.initialized and m.enabled and not m.disable_latched
+        with self._lock:
+            self._grip[hw] = (time.monotonic(), float(m.opening_mm) if usable else None)
+
     # ------------------------------------------------------------ 周期
     def _on_timer(self) -> None:
         now = time.monotonic()
@@ -120,10 +128,11 @@ class TeleopMapperNode(Node):
             xr, xr_t, active = self._xr, self._xr_t, self._active
             arm_pos = {hw: (pos if now - t <= self.arm_state_timeout_s and pos else None)
                        for hw, (t, pos) in self._arm.items()}
+            grip = {hw: (v if now - t <= self.arm_state_timeout_s else None) for hw, (t, v) in self._grip.items()}
         if xr is not None and not xr.connected:
             xr_t = None                                     # 头显报未连接：当作无数据
         ctrls = [_controller(xr.left), _controller(xr.right)] if xr is not None else [ControllerInput(), ControllerInput()]
-        out = self.mapper.step(now, active, ctrls, xr_t, arm_pos)
+        out = self.mapper.step(now, active, ctrls, xr_t, arm_pos, grip)
 
         stamp = self.get_clock().now().to_msg()
         for hw, cmd in out.arms.items():

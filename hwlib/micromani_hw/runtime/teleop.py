@@ -10,6 +10,10 @@
      → 单周期步长限幅 → 语义轴 → MC600 物理轴（轴号 + 方向符号）。
      离合接合期间每周期都输出目标（手不动就是保持目标），给驱动看门狗保活（Round 8 评审 ③）。
   6. 扳机 0–1 → 夹爪开口（默认全开，扳到底 = 最小开口），目标变化超过死区且满足最小间隔才下发。
+     对位接管：进入遥操作（或任何门控恢复）后，先不动夹爪；直到扳机对应的开口与夹爪当前实际开口相差
+     ≤ gripper_pickup_mm 才开始跟随，避免进入遥操作瞬间把正夹着的零件弹开（Round 9 评审 B-23）。
+  7. 手柄位姿单帧跳变（PICO 视觉遮挡恢复 / 重定位）超过 max_raw_jump_m / max_raw_jump_deg：立即松离合，
+     且必须先松开握持键再重新捏才能接合（Round 9 评审 B-24）。
 
 离合上升沿的臂侧参考一律取当前新鲜的 ArmState.cmd_pos，并重置该侧滤波器（Round 8 评审 ①）。
 左右：操作者左手 → 硬件右臂，操作者右手 → 硬件左臂（docs/坐标与轴序契约.md §2）。
@@ -32,6 +36,20 @@ IDENTITY: Mat3 = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 # ------------------------------------------------------------------ 小工具：四元数 / 矩阵
+def q_norm(q: Sequence[float]) -> Quat:
+    """单位化；模长过小（全零 / 未初始化）回退为单位四元数（Round 9 评审 B-25）。"""
+    n = math.sqrt(sum(v * v for v in q))
+    if n < 1e-9:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (q[0] / n, q[1] / n, q[2] / n, q[3] / n)
+
+
+def q_angle_deg(a: Quat, b: Quat) -> float:
+    """两个单位四元数之间的转角（度）。"""
+    d = abs(sum(x * y for x, y in zip(a, b)))
+    return math.degrees(2.0 * math.acos(min(1.0, d)))
+
+
 def q_conj(q: Quat) -> Quat:
     return (-q[0], -q[1], -q[2], q[3])
 
@@ -161,6 +179,8 @@ class TeleopConfig:
     joystick_deadzone: float = 0.2
     joystick_speed: tuple[float, float, float] = (0.2, 0.05, 0.01)                  # mm/s（按档位）
     input_timeout_s: float = 0.15                   # PICO 数据超过此时间未更新：保持不动并清离合
+    max_raw_jump_m: float = 0.08                    # 相邻两帧手柄位置跳变超过此值：视为跟踪跳变，松离合
+    max_raw_jump_deg: float = 15.0                  # 相邻两帧手柄姿态跳变超过此值：同上
     # 夹爪
     gripper_open_mm: float = 10.0                   # 扳机松开
     gripper_closed_mm: float = 0.0                  # 扳机到底
@@ -168,12 +188,14 @@ class TeleopConfig:
     gripper_min_interval_s: float = 0.02
     gripper_force_pct: int = 20
     gripper_speed_pct: int = 50
+    gripper_pickup_mm: float = 0.5                  # 对位接管容差：扳机开口与夹爪实际开口相差不超过此值才开始跟随
 
 
 @dataclass
 class SideStatus:
     clutch: bool = False
     rotation: bool = False
+    gripper_synced: bool = False
     blocker: str = "idle"
 
 
@@ -197,6 +219,10 @@ class _Side:
     jog_offset: float = 0.0
     last_t: float | None = None
     prev_primary: bool = False
+    need_regrip: bool = False                       # 跳变松离合后，必须先松开握持键
+    prev_raw_pos: Vec3 | None = None
+    prev_raw_quat: Quat | None = None
+    gripper_synced: bool = False
     gripper_last: float | None = None
     gripper_t: float = -1e9
     filt_pos: OneEuro | None = None
@@ -214,8 +240,13 @@ class TeleopMapper:
 
     # -------------------------------------------------------------- 主入口
     def step(self, now: float, active: bool, controllers: Sequence[ControllerInput], input_stamp: float | None,
-             arm_cmd_pos: dict[str, Sequence[float] | None]) -> TeleopOutput:
-        """controllers：[左手, 右手]；arm_cmd_pos：硬件侧 → 当前指令位置（MC600 物理轴序），None = 无状态。"""
+             arm_cmd_pos: dict[str, Sequence[float] | None],
+             gripper_opening: dict[str, float | None] | None = None) -> TeleopOutput:
+        """controllers：[左手, 右手]；arm_cmd_pos：硬件侧 → 当前指令位置（MC600 物理轴序），None = 无状态；
+        gripper_opening：硬件侧 → 夹爪当前实际开口 mm（未初始化 / 离线 / 过期为 None）。未知时不接管夹爪。"""
+        gripper_opening = gripper_opening or {}
+        controllers = [ControllerInput(c.position, q_norm(c.orientation), c.tracked, c.trigger, c.grip, c.joystick,
+                                       c.primary, c.secondary) for c in controllers]
         out = TeleopOutput(gear=self.gear)
         statuses = []
         fresh = input_stamp is not None and now - input_stamp <= self.cfg.input_timeout_s
@@ -246,10 +277,13 @@ class TeleopMapper:
                 reason = ""
             if reason:
                 self._release(s)
+                s.gripper_synced, s.gripper_last = False, None      # 门控恢复后夹爪要重新对位接管
+                s.prev_raw_pos = s.prev_raw_quat = None
                 st.blocker = reason
                 statuses.append(st)
                 continue
-            self._gripper(now, c, s, sc, out)
+            self._gripper(now, c, s, sc, out, gripper_opening.get(sc.hw_side))
+            st.gripper_synced = s.gripper_synced
             cmd = self._arm(now, c, s, sc, arm_cmd_pos[sc.hw_side], st)
             if cmd is not None:
                 out.arms[sc.hw_side] = cmd
@@ -261,6 +295,24 @@ class TeleopMapper:
     def _arm(self, now: float, c: ControllerInput, s: _Side, sc: SideConfig,
              cmd_pos: Sequence[float], st: SideStatus) -> ArmCommand | None:
         cfg = self.cfg
+        # 跟踪跳变保护：离合接合期间，与上一帧原始位姿比较（不经滤波）；未接合时跳变无害，不拦
+        jump = ""
+        if s.clutch and s.prev_raw_pos is not None and s.prev_raw_quat is not None:
+            dp = math.dist(c.position, s.prev_raw_pos)
+            da = q_angle_deg(c.orientation, s.prev_raw_quat)
+            if dp > cfg.max_raw_jump_m or da > cfg.max_raw_jump_deg:
+                jump = f"手柄位姿跳变（{dp * 1000:.0f} mm / {da:.1f}°），请松开后重捏离合"
+        s.prev_raw_pos, s.prev_raw_quat = tuple(c.position), c.orientation
+        if jump:
+            self._release(s)
+            s.need_regrip = True
+            st.blocker = jump
+            return None
+        if s.need_regrip:
+            if c.grip <= cfg.clutch_off:
+                s.need_regrip = False
+            st.blocker = "跟踪跳变后需先松开握持键"
+            return None
         if not s.clutch:
             if c.grip < cfg.clutch_on:
                 st.blocker = "离合未按下"
@@ -358,10 +410,16 @@ class TeleopMapper:
         s.filt_rot.reset()
 
     # -------------------------------------------------------------- 夹爪
-    def _gripper(self, now: float, c: ControllerInput, s: _Side, sc: SideConfig, out: TeleopOutput) -> None:
+    def _gripper(self, now: float, c: ControllerInput, s: _Side, sc: SideConfig, out: TeleopOutput,
+                 current: float | None) -> None:
         cfg = self.cfg
         trig = min(max(c.trigger, 0.0), 1.0)
         opening = cfg.gripper_open_mm + (cfg.gripper_closed_mm - cfg.gripper_open_mm) * trig
+        if not s.gripper_synced:
+            # 对位接管：扳机开口要先“对上”夹爪实际开口，才开始跟随（实际开口未知时不接管）
+            if current is None or math.isnan(current) or abs(opening - current) > cfg.gripper_pickup_mm:
+                return
+            s.gripper_synced, s.gripper_last = True, None
         if s.gripper_last is not None:
             if abs(opening - s.gripper_last) < cfg.gripper_deadband_mm:
                 return

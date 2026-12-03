@@ -1,8 +1,8 @@
 """ROS 2 集成：teleop_mapper + safety_supervisor + mc600_node + pgea_node（pty 模拟器）+ 测试侧假 PICO。
 
 需要先 source /opt/ros/humble/setup.bash 和 ros2_ws/install/setup.bash，否则整文件跳过。
-覆盖：TELEOP 前不输出；捏离合取参考后手动 1 mm → 臂动 1 mm（粗档增益 1.0）；捏住离合静止时持续保活，
-驱动看门狗不进入保持；扳机 → 夹爪指令；PICO 断流 → 映射立即停发、监督节点 1 s 后锁存急停。
+覆盖：TELEOP 前不输出；夹爪初始化（全开）后对位接管；捏离合取参考后手动 1 mm → 臂动 1 mm（粗档增益 1.0）；
+捏住离合静止时持续保活，驱动看门狗不进入保持；扳机 → 夹爪指令；PICO 断流 → 映射立即停发、监督节点 1 s 后锁存急停。
 """
 from __future__ import annotations
 
@@ -78,6 +78,7 @@ def stack():
     feed = {"on": True}
     node.create_timer(1 / 72, lambda: feed["on"] and xr_pub.publish(xr))
     clients = {n: node.create_client(Trigger, f"/safety/{n}") for n in ("arm", "start_teleop")}
+    clients["grip_init"] = node.create_client(Trigger, f"/{HW}/gripper/initialize")
     outs: dict[str, str] = {}
     try:
         yield node, rec, xr, feed, clients, procs, outs
@@ -116,6 +117,7 @@ def test_teleop_mapper_end_to_end(stack):
     assert spin_until(node, lambda: state() == S.READY and len(arm) > 5, 25.0), \
         [m.active_faults for m in safety[-3:]]
     x0 = arm[-1].cmd_pos[0]
+    assert call(node, clients["grip_init"], 10.0).success      # 夹爪初始化后全开 10 mm（未初始化时 teleop 不接管夹爪）
     xr.left.grip = 1.0                                        # READY 时捏离合：不输出
     spin_until(node, lambda: False, 0.4)
     assert abs(arm[-1].cmd_pos[0] - x0) < 1e-9 and not grip_cmd
@@ -124,7 +126,7 @@ def test_teleop_mapper_end_to_end(stack):
     r = call(node, clients["start_teleop"])
     assert r.success, r.message
     assert spin_until(node, lambda: state() == S.TELEOP, 1.0)
-    # 进入 TELEOP：扳机松开 → 夹爪全开指令；离合已捏住 → 取参考
+    # 进入 TELEOP：扳机松开对应 10 mm，与夹爪实际开口一致 → 立即对位接管；离合已捏住 → 取参考
     assert spin_until(node, lambda: grip_cmd and abs(grip_cmd[-1].opening_mm - 10.0) < 1e-6, 2.0)
     assert spin_until(node, lambda: teleop and teleop[-1].clutch_engaged[0], 2.0)
 

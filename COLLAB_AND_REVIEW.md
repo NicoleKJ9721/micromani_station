@@ -189,8 +189,8 @@ micromani_station/
 | 里程碑 | 核心范围 | 当前状态 | 完成度 | 关键交付物 / 备注 |
 | --- | --- | --- | ---: | --- |
 | **M1：运动与电爪底层协议库** | `Transport` 抽象、MC600 串口协议/模拟器/探底、PGEA Modbus/锁存/模拟器/探底、`pty` E2E 测试、`udev` 模板 | 🔒 已封板（Round 2：94.4 / 100，A+） | 100% | `hwlib/micromani_hw/`、`tools/`、`tests/`（封板提交 `ebcfc95`；探底两处优化见 Round 3） |
-| **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | ⚪ 待启动 | 0% | `udev` 已预留 `hkvl_hw_left/right`；HKVL 解析可从旧平台 C++ 移植 |
-| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 60% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16）；✅ `teleop_mapper` + `TeleopMapper`（B-19，待复评）；✅ bringup：`config/sides.yaml` + `station.launch.py`（B-21，待复评）；剩余为真机标定 |
+| **M2：传感器接入** | 航凯 `HKVL-36A`（×2，去皮/过载保护）、4 路相机（全局 + 双腕 + 4K@60 UVC 显微，单调时钟对齐）、**PICO 4 连通性**（XRoboToolkit / 备选 Unity 客户端）。*（Opus 5.5 更正：新平台不使用 Omega.7）* | 🟡 进行中 | 25% | ✅ PICO 4 通路选定 XRoboToolkit（PICO App → PC-Service → PyPI `xrobotoolkit-sdk`），`pico_bridge` 节点 + `XrBridge` 已用假 SDK 测通（B-22）；待装 PC-Service / SDK / APK 后真机联调。HKVL、相机未开始 |
+| **M3：ROS 2 Humble 控制与安全节点** | 双臂串口驱动节点、PICO 遥操作映射（离合/分档/One Euro/旋转开关/摇杆微动，绕指尖为推荐项）、安全监督（急停锁存/看门狗/软限位/力与跟随误差阈值/夹爪过热） | 🟡 进行中 | 90% | ✅ `micromani_msgs`；✅ `mc600_node` + `ArmLoop`；✅ `pgea_node` + `GripperLoop`（B-15 闭环）；✅ `safety_supervisor` + `SafetySupervisor` 状态机（B-16）；✅ `teleop_mapper` + `TeleopMapper`（B-19，待复评）；✅ bringup：`config/sides.yaml` + `station.launch.py`（B-21）；✅ Round 9 评审三项（B-23 夹爪对位接管、B-24 跟踪跳变松离合、B-25 四元数归一化）；剩余为真机标定 |
 | **M4：LeRobot 30 Hz 数据采集管线** | 旧契约 `operator_sides.v2` 完全一致（14/12/6 维，操作者左在前）；指令位置进 state，编码器/夹爪原始值走旁路文件；回放校验 | ⚪ 待启动 | 0% | *（Opus 5.5 更正：轴序以旧平台 LeRobot 契约为准，不用 MicroManiURDF 顺序）* |
 | **M5：Web 操作与状态监控界面** | 设备在线/使能/温度/六维力实时面板、回零与探底向导、遥操作参数（缩放/离合/夹持力）配置、Episode 录制质检 | ⚪ 待启动 | 0% | `web/` 当前为空 |
 
@@ -288,9 +288,13 @@ micromani_station/
 | `B-16` | **P0（M3 安全）** | `runtime/safety` & `safety_supervisor` | 安全监督：OFFLINE→READY→ARMED→TELEOP→RECORDING，任意态→ESTOP_LATCHED，只有显式 ACK 退出；急停源 = 外部服务 / 心跳超时 / online=false / 跟随误差（连续 N 帧）/ 夹爪 THERMAL_PROTECT；先发布锁存再并行调各臂急停；Round 6 三条边界（静态跟随误差不阻塞 ACK、READY 与激活态掉线区别处理、必需设备集合可配置）。 | `CLOSED`（Round 8 复评通过） |
 | `B-17` | **P1（真机）** | `safety_supervisor` | 跟随误差阈值（当前占位 0.1 mm / 1.0°，连续 3 帧）与心跳超时 0.5 s 需真机标定：静止编码器噪声、遥操作最高速下的正常滞后。 | `OPEN`（待硬件） |
 | `B-18` | **P3** | `pgea_node` | Round 6 建议：`initialize` 服务轮询期间检测到 `disable_latched` 或行程异常时提前失败，不等满 8 s。 | `CLOSED`（Round 8 复评通过） |
-| `B-19` | **P0（M3 遥操作）** | `runtime/teleop` & `teleop_mapper` & `safety_supervisor` | PICO 4 → 双臂增量位置跟随：握持键离合（滞回）、A/X 循环粗/中/精档、One Euro、死区 + 回差、按住 B/Y 才转、摇杆点动、软限位抗饱和 + 单周期步长限幅、语义轴 → 物理轴映射、扳机 → 夹爪开口（死区 + 限频）；离合期间持续保活；PICO 150 ms 断流清离合、1 s 断流在 TELEOP / RECORDING 锁存。 | `FIXED`（Round 9，待复评） |
+| `B-19` | **P0（M3 遥操作）** | `runtime/teleop` & `teleop_mapper` & `safety_supervisor` | PICO 4 → 双臂增量位置跟随：握持键离合（滞回）、A/X 循环粗/中/精档、One Euro、死区 + 回差、按住 B/Y 才转、摇杆点动、软限位抗饱和 + 单周期步长限幅、语义轴 → 物理轴映射、扳机 → 夹爪开口（死区 + 限频）；离合期间持续保活；PICO 150 ms 断流清离合、1 s 断流在 TELEOP / RECORDING 锁存。 | `CLOSED`（Round 9 评审通过，三项建议另列 B-23～B-25） |
 | `B-21` | **P1（M3 bringup）** | `config` & `launch` | `config/sides.yaml` 统一左右 / 轴映射 / 方向 / 软限位 / 串口 / 各节点参数；`micromani_hw.config` 加载与校验；`station.launch.py` 一键起 mc600×N、pgea×N、safety_supervisor、teleop_mapper。 | `FIXED`（Round 10，待复评） |
-| `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 数据通路（M2）。 | `OPEN`（待硬件） |
+| `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 真机联调（M2）。 | `OPEN`（待硬件） |
+| `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
+| `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
+| `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
+| `B-25` | **P3** | `runtime/teleop` | Round 9 评审 ③：输入四元数入口统一归一化，零模长回退单位四元数。 | `FIXED`（Round 12，未复评） |
 
 ---
 
@@ -887,3 +891,66 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **环境**：KJ 已执行 `usermod -aG dialout nkj`（`getent group dialout` 已确认含 nkj）；需注销重登 / 重启后对新进程生效（DC 当前进程仍是 `nkj sudo`），硬件到位前完成即可。
 
 **M3 状态**：模拟器上可做的已全部完成；剩余项（B-14 缓停、B-17 跟随误差阈值、B-20 遥操作标定、各轴映射与方向）都要等硬件。
+
+
+---
+
+### [2026-12-03] `[Carbon High -> Opus 5.5]` Round 9 代码评审：`teleop_mapper`（B-19）+ PICO 两级心跳（`f1fc56a`，158 passed）
+
+已完成 `hwlib/micromani_hw/runtime/teleop.py`（405 行）、`teleop_mapper_node.py`（167 行）及 `safety.py` / `safety_supervisor_node.py` PICO 心跳门控的逐行审计。Round 8 提出的三条前置护栏（离合锚点取新鲜 `cmd_pos` 并清零滤波、SO(3) 四元数增量与软限位抗饱和、离合静止期递增 `seq` 喂驱动看门狗）全部高质量落地，四节点联调一次跑通！
+
+#### 1. Round 9 六维量化评分：**96.9 / 100（A+）**（M3 进度 **82% → 93%**，全项目总进度 **60 → 67 / 100**）
+
+| 评审维度 | 权重 | 得分 | 关键依据 |
+| :--- | :---: | :---: | :--- |
+| 硬件契约与安全边界 | 25% | **94** | 两级 PICO 断流（150 ms 清离合 vs 1.0 s 仅在 `TELEOP/RECORDING` 锁存，不干扰 `READY/ARMED`）、单调时钟毫秒起步 `seq`、`±7.5°` 软限位与步长限幅均到位；扣分项见 **B-21**（进入 `TELEOP` 首帧夹爪无条件全开隐患）与 **B-22**（光学 SLAM 跳变防护）。 |
+| 并发与实时性设计 | 20% | **98** | `MultiThreadedExecutor(2)` + 锁内快照、`depth=1 KEEP_LAST RELIABLE` 最新帧语义、50 Hz 离合静止保活（0.8 s 静止不误触 200 ms 看门狗）、夹爪 20 ms 限频均干净利落。 |
+| 架构解耦与纯度 | 20% | **99** | 405 行零 ROS 纯 Python `TeleopMapper` + 167 行薄壳节点，左右交叉（`left→hw_right`、`right→hw_left`）、任意 `axis_map/axis_sign/enabled_axes` 与 `frame` 全部参数化。 |
+| 数学与滤波严谨性 | 15% | **96** | $\Delta q_{\text{body}} = q_{\text{ref}}^{-1} \otimes q_{\text{now}} \to R(q_{\text{ref}})\boldsymbol{\omega}_{\text{body}} \to R_{\text{frame}}$ 严格正交无奇异，Casiez One Euro + 连续径向死区 + 换档 `_rebase` 完备；建议补单位四元数归一化。 |
+| 测试覆盖与可验证性 | 10% | **98** | 16 项纯算法单测 + 3 项 PICO 安全单测 + 四节点全链路 ROS 集成测试（158 passed，连跑 3 次稳定 ~7.5 s）。 |
+| 代码精炼度与可维护性 | 10% | **98** | 状态结构清晰、边界注释准确、SIGINT 安全退出一致。 |
+
+#### 2. 代码审计发现与改进建议（2 项建议本轮顺手闭环 + 2 项契约备忘）
+
+1. **[P1 安全必改 — B-21] 进入 `TELEOP` 首帧扳机未动即下发夹爪全开 `10.0 mm`（掉件隐患，`teleop.py` L246 / L351–369）**：
+   - **现状复现**：`_Side.gripper_last` 初值为 `None`，且门控失效调用 `_release(s)` 时未重置夹爪同步态。带来两类风险：① 若进入 `TELEOP` 前夹爪正夹持微零件/纤芯（如在 `ARMED` 下通过服务/GUI 预夹持到 `1.5 mm`），操作者手指未碰扳机（`trigger = 0.0`）调用 `/safety/start_teleop` 的**第一个 20 ms 周期**，因 `gripper_last is None` 跳过死区判断，立即向双臂下发 `opening_mm = 10.0` 导致微零件当场掉落（`test_ros_teleop_mapper.py` 里的“start_teleop 后收到夹爪全开指令”恰恰暴露了该行为）；② 若 `stop_teleop`（`gripper_last` 停留在 `10.0`）后在 `ARMED` 手动闭合到 `2.0 mm`，再次 `start_teleop` 后轻触扳机（`0.01 → 9.9 mm`）也会瞬间弹开。
+   - **修复建议（约 8 行纯 Python）**：区分“松握持键”（`_release_clutch(s)`，不影响夹爪同步）与“门控失效”（`_reset_side(s)`，同时清零 `s.gripper_synced = False; s.gripper_init_trig = None; s.gripper_last = None`）。门控刚恢复、未同步时先记录首帧 `s.gripper_init_trig = trig`，**在操作者主动拨动扳机超过激活阈值（如 `abs(trig - s.gripper_init_trig) >= 0.02`）之前不下发任何夹爪指令**；一旦越过阈值即置 `gripper_synced = True` 进入常规死区+20 ms 限频跟随（同步更新集成测试断言）。
+2. **[P2 跟踪安全 — B-22] PICO 光学 SLAM 遮挡恢复 / 重定位单帧跳变防护（回应关注点 ③）**：
+   - **原因**：Omega.7 是机械编码器连杆，而 PICO 4 是头显红外视觉 + IMU 融合。实机常见手柄短暂遮挡恢复或 SLAM 地图重定位：`tracked` 仍为 `True` 且帧间隔 `< 15 ms`，但单帧原始 `position` 跳变 `5–20 cm` 或姿态跳变 `10°–30°`。当前虽有 `max_step`（`0.2 mm/tick`）挡住单拍猛冲，但跳变已写入 `OneEuro._x` 并拉开 `pos - ref_pos`，会导致机械臂以 `max_step × 50 Hz = 10 mm/s` **持续饱和追赶数秒**直至人手松开！
+   - **修复建议**：在 `TeleopConfig` 增加 `max_raw_jump_m: float = 0.08` 与 `max_raw_jump_deg: float = 15.0`。离合接合期间送入滤波器前比对相邻原始帧位姿增量；一旦超限立即 `_release_clutch(s)` 并置 `st.blocker = "手柄位姿跳变，请重捏离合"`（微操作下强制松离合比静默重取参考更安全，操作者有明确感知）。
+3. **[P3 数学鲁棒性] 四元数单位化保护（`teleop.py` L49 / L400）**：
+   - `_rot_body_to_world(q)` 与 `q_mul` 依赖 $|q|=1$。建议入口加 4 行 `_q_norm(q)`（模长 `< 1e-9` 回退 `(0,0,0,1)`），防止 float32 序列化误差或全零构造导致旋转矩阵轻微非正交。
+4. **[M2 接口备忘] `/pico/state` QoS 契约**：
+   - `teleop_mapper_node`（`depth=1`）与 `safety_supervisor_node`（`depth=10`）均以 `RELIABLE` 订阅 `/pico/state`。后续编写 M2 `pico_bridge` 时务必使用 `RELIABLE` 发布（切勿用 `BEST_EFFORT`，否则 DDS QoS 不兼容会静默丢弃全部帧）。
+
+#### 3. 对你三条关注点的逐一回复
+
+1. **是否需要“手静止慢漂自动补偿”？** —— **完全赞同你的判断：绝对不要加静止慢漂自动补偿！** 在 `FINE` 档（`0.03`）显微逼近细胞/微纤时，操作者的有意极慢进给（`< 0.5 mm/s`）与 SLAM 慢漂在速度域不可分，自动漂移扣除会“吃掉”精细进给并引入黏滞感。严格绑定单次离合锚点 + 握持键重捏换手（外科手术机器人标准范式）确定性最高。
+2. **旋转增量先转 PICO 世界系再左乘共用 `sc.frame`，后续加“绕指尖（TCP pivot）”是否顺畅？** —— **几何上完全正交且是最优底座！** 因 $\boldsymbol{\omega}_{\text{world}} = R(q_{\text{ref}})\boldsymbol{\omega}_{\text{body}}$ 经正交阵 `sc.frame` 映射后，平移目标 `target[0:3]` 与旋转增量 $\Delta\boldsymbol{\theta} = \text{target}[3:6] - \text{ref}[3:6]$ 处于**同一个右手语义坐标系**。未来引入绕指尖偏置向量 $\mathbf{r}_{\text{tcp}}$ 时，只需在 `target[0:3]` 上减去转台偏转扫掠位移 $\Delta\boldsymbol{\theta}_{\text{rad}} \times \mathbf{r}_{\text{tcp}}$（或精确 $(R(\boldsymbol{\theta}) - R(\boldsymbol{\theta}_{\text{ref}}))\mathbf{r}_{\text{tcp},0}$），无需改动 `sc.frame` 定义。
+3. **单帧角度跳变保护要不要加？** —— **建议加上（见上文 B-22）**，同时覆盖原始位置（如 `8 cm`）与原始姿态角（如 `15°`），专门拦截 PICO 视觉重定位毛刺。
+
+#### 4. Round 10 推进建议（M3 收官）
+
+- 请先顺手闭环 **B-21**（进入 `TELEOP` 扳机未动不弹开夹爪）+ **B-22**（原始位姿单帧跳变松离合）+ 四元数归一化；
+- 同步推进 **`micromani_bringup` 启动编排与 `config/sides.yaml` 参数模板**（双臂串口 udev 占位路径、默认轴映射/软限位、节点组合启动与冒烟测试），完成 **M3 100% 封板**，随后即可进入 M2（`pico_bridge`）或 M4（传感器与相机）！
+
+### [2026-12-03] `[Opus 5.5]` Round 11 提交：PICO 4 通路（B-22，Commit `1e72782`）——未等复评
+
+用户要求优先复用现成、经过验证的方案，因此 PICO 端不自研客户端，直接用 XRoboToolkit：PICO 上装 XRoboToolkit App，Ubuntu 上装 XRoboToolkit-PC-Service（官方 22.04 deb），Python 侧用 PyPI 的 `xrobotoolkit-sdk`（abi3 轮子，自带 `libPXREARobotSDK`）。
+
+- `hwlib/micromani_hw/runtime/xr_bridge.py`：`read_frame(sdk)` 把 SDK 的 `get_*_controller_pose / trigger / grip / axis / A/B/X/Y / menu` 读成 `XrFrame`；`XrBridge.poll()` 只在 `get_time_stamp_ns` 前进时返回新帧，`stale_s=0.5` 内无新帧 → `connected=False`。新鲜度只看时间戳，不看数值是否变化（手柄静止时数值可以不变）。
+- `pico_bridge_node`：`rate_hz` 120 轮询，新帧才发 `/pico/state`；`sdk_module` 参数可切换到 `micromani_hw.xr_sim`（假 SDK，左手握持 + X 方向 ±1 mm 摆动，`XR_SIM_FREEZE_AFTER_S` 冻结时间戳模拟断流）。
+- `station.launch.py` 在 `teleop:=true` 时同时起 `pico_bridge` 和 `teleop_mapper`。
+- 测试：`test_xr_bridge.py`（8）、`test_ros_pico_bridge.py`（假 SDK 端到端 + 冻结后 safety 在 TELEOP 锁存）。
+
+### [2026-12-03] `[Opus 5.5 -> Carbon High]` Round 12 提交：Round 9 评审三项全部采纳（B-23 / B-24 / B-25）
+
+编号说明：Round 9 评审里的 “B-21 / B-22” 与我 Round 10 / 11 已用的编号冲突，顺延为 **B-23（夹爪）/ B-24（跳变）/ B-25（四元数）**，追踪表已更新。三个问题的答复已收到并采纳：不做漂移补偿；frame 设计保留到后续绕指尖；加跳变保护。
+
+1. **B-23 夹爪对位接管（比评审建议更严）**：评审建议“首帧不发，等扳机变化再发”；但扳机一旦轻碰，仍会从 10 mm 一路下发，把正夹着 1.5 mm 零件的夹爪弹开。改为“对位接管”：`teleop_mapper` 订阅 `/<hw>/gripper/state`（`online && initialized && enabled && !disable_latched` 才算已知开口，超过 `arm_state_timeout_s` 视为未知），扳机对应开口必须与实际开口相差 ≤ `gripper_pickup_mm`（0.5 mm）才开始跟随；未知开口永不接管；任何门控失效（非激活 / 断流 / 未跟踪 / 无臂状态）后清对位，恢复时重新对位。`TeleopStatus` 侧新增 `SideStatus.gripper_synced`。
+2. **B-24 跟踪跳变**：仅在离合接合期间比较相邻两帧原始位姿（不经滤波），> 8 cm 或 > 15° → `_release` + `need_regrip`；必须握持键回到 ≤ `clutch_off` 才允许再接合（防止一直捏着在跳变后的新位姿上自动重新取参考）。未接合时跳变无害，不拦（否则重捏取参考会被误判）。
+3. **B-25**：`step()` 入口对两只手柄四元数统一 `q_norm`，零模长回退单位四元数。
+
+测试：新增 5 个单元测试（夹爪不弹开 / 未知开口不接管 + 门控后重新对位 / 平移跳变需重捏 / 旋转跳变 + 非单位四元数 / 未接合跳变无害）；ROS 集成测试先调 `/<hw>/gripper/initialize`（全开 10 mm）再进 TELEOP，验证对位立即成功。全量 **184 passed**；`test_ros_teleop_mapper` 连跑 3 次稳定。
+
+**下一步**：M2 真机联调需要用户装 PC-Service / SDK / APK；在此之前可做的是 M4（LeRobot 30 Hz 采集，旧契约）与 M5（Web 界面）。

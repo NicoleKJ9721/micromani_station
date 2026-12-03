@@ -30,15 +30,18 @@ class Rig:
         self.t = 0.0
         self.ctrl = [ControllerInput(tracked=True), ControllerInput(tracked=True)]
         self.arm = {"hw_left": [0.0] * 6, "hw_right": [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]}
+        self.grip = {"hw_left": 10.0, "hw_right": 10.0}         # 夹爪实际开口（模拟驱动立即执行）
         self.active = True
 
     def step(self, n: int = 1, **kw):
         out = None
         for _ in range(n):
             self.t += DT
-            out = self.m.step(self.t, self.active, self.ctrl, kw.get("stamp", self.t), self.arm)
+            out = self.m.step(self.t, self.active, self.ctrl, kw.get("stamp", self.t), self.arm, self.grip)
             for side, cmd in out.arms.items():              # 驱动“执行”指令
                 self.arm[side] = list(cmd.position)
+            for side, g in out.grippers.items():
+                self.grip[side] = g.opening_mm
         return out
 
 
@@ -159,7 +162,7 @@ def test_gates_release_clutch():
     rig.active = True
     rig.step()
     rig.t += 1.0                                                 # PICO 数据过期
-    out = rig.m.step(rig.t, True, rig.ctrl, rig.t - 0.3, rig.arm)
+    out = rig.m.step(rig.t, True, rig.ctrl, rig.t - 0.3, rig.arm, rig.grip)
     assert out.arms == {} and "超时" in out.sides[0].blocker and not rig.m._s[0].clutch
     rig.ctrl[0].tracked = False
     assert "未跟踪" in rig.step().sides[0].blocker
@@ -262,3 +265,73 @@ def test_unmapped_hand_is_ignored():
     rig.ctrl[1].grip = 1.0
     out = rig.step(2)
     assert "hw_left" not in out.arms and "hw_left" not in out.grippers and out.sides[1].blocker == "未映射到硬件臂"
+
+
+def test_gripper_pickup_does_not_snap_open_on_entering_teleop():
+    """Round 9 评审 B-23：夹爪正夹着零件（1.5 mm）时进入遥操作，扳机松开也不能弹开；对位后才跟随。"""
+    rig = Rig(make(gripper_pickup_mm=0.5, gripper_min_interval_s=0.0))
+    rig.grip["hw_right"] = 1.5
+    out = rig.step()
+    assert out.grippers["hw_left"].opening_mm == pytest.approx(10.0)              # 右手那侧本来就是全开，直接接管
+    assert "hw_right" not in out.grippers and not out.sides[0].gripper_synced     # 扳机 0 → 10 mm，远离 1.5 mm
+    assert "hw_right" not in rig.step(2).grippers
+    rig.ctrl[0].trigger = 0.5                                                      # 5 mm：仍未对上
+    assert "hw_right" not in rig.step().grippers
+    rig.ctrl[0].trigger = 0.87                                                     # 1.3 mm：对上（差 0.2 mm）
+    out = rig.step()
+    assert out.sides[0].gripper_synced and out.grippers["hw_right"].opening_mm == pytest.approx(1.3)
+    rig.ctrl[0].trigger = 0.5                                                      # 之后正常跟随
+    assert rig.step().grippers["hw_right"].opening_mm == pytest.approx(5.0)
+
+
+def test_gripper_needs_known_opening_and_resyncs_after_gate():
+    rig = Rig(make(gripper_min_interval_s=0.0))
+    rig.grip["hw_right"] = None                                                    # 未初始化 / 离线：不接管
+    assert "hw_right" not in rig.step(3).grippers
+    rig.grip["hw_right"] = 10.0
+    assert rig.step().grippers["hw_right"].opening_mm == pytest.approx(10.0)
+    rig.active = False                                                             # 离开遥操作期间被别处闭合到 2 mm
+    rig.step()
+    rig.grip["hw_right"] = 2.0
+    rig.active = True
+    rig.ctrl[0].trigger = 0.01                                                     # 轻碰扳机：9.9 mm，不弹开
+    assert "hw_right" not in rig.step(3).grippers
+
+
+def test_tracking_jump_releases_clutch_and_requires_regrip():
+    """Round 9 评审 B-24：PICO 视觉重定位导致单帧大跳变 → 松离合；必须先松开握持键再重捏。"""
+    rig = Rig(make(translation_gain=(1.0, 0.1, 0.01), max_step=(10.0,) * 6))
+    rig.ctrl[0].grip = 1.0
+    rig.step()
+    rig.ctrl[0].position = (0.001, 0.0, 0.0)
+    rig.step()
+    x = rig.arm["hw_right"][0]
+    rig.ctrl[0].position = (0.101, 0.0, 0.0)                                       # 单帧 10 cm
+    out = rig.step()
+    assert "hw_right" not in out.arms and not out.sides[0].clutch and "跳变" in out.sides[0].blocker
+    assert rig.arm["hw_right"][0] == pytest.approx(x)
+    assert "需先松开" in rig.step(3).sides[0].blocker                              # 一直捏着也不会自动重新接合
+    rig.ctrl[0].grip = 0.0
+    rig.step()
+    rig.ctrl[0].grip = 1.0
+    out = rig.step()
+    assert out.sides[0].clutch and out.sides[0].blocker == "已取参考"
+
+
+def test_tracking_jump_in_rotation_and_quaternion_normalisation():
+    rig = Rig(make(max_step=(10.0,) * 6))
+    rig.ctrl[1].grip = 1.0
+    rig.step()
+    rig.ctrl[1].orientation = (0.0, 0.0, 0.0, 2.0)                                  # 非单位四元数：归一化后与参考相同
+    assert rig.step().sides[1].clutch
+    rig.ctrl[1].orientation = quat_z(20)                                           # 单帧 20° > 15°
+    out = rig.step()
+    assert not out.sides[1].clutch and "跳变" in out.sides[1].blocker
+
+
+def test_jump_while_unclutched_is_harmless():
+    rig = Rig(make())
+    rig.ctrl[0].position = (0.5, 0.0, 0.0)                                         # 未接合时跳变：不拦
+    rig.step()
+    rig.ctrl[0].grip = 1.0
+    assert rig.step().sides[0].blocker == "已取参考"
