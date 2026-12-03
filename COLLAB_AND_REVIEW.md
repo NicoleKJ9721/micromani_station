@@ -292,12 +292,12 @@ micromani_station/
 | `B-21` | **P1（M3 bringup）** | `config` & `launch` | `config/sides.yaml` 统一左右 / 轴映射 / 方向 / 软限位 / 串口 / 各节点参数；`micromani_hw.config` 加载与校验；`station.launch.py` 一键起 mc600×N、pgea×N、safety_supervisor、teleop_mapper。 | `FIXED`（Round 10，待复评） |
 | `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 真机联调（M2）。 | `OPEN`（待硬件） |
 | `B-26` | **P1（M5）** | `web_gateway` & `web/` | Web 界面第一版：网关只调白名单 `std_srvs/Trigger`（/safety/*、/<hw>/gripper/{initialize,enable,disable,clear_error}、/<hw>/arm/stop），不直接发运动指令；10 Hz WebSocket 快照（NaN→null）；事件日志；`TeleopStatus` 增加 `gripper_synced[2]`、`blocker[2]`；launch 默认起网关并把仓库 .venv site-packages 加入节点 PYTHONPATH。 | `FIXED`（Round 13，未复评） |
-| `B-27` | **P1（M4）** | `recorder` & `lerobot_writer` | 录制链路：旧契约特征 + 两进程（ROS 3.10 组帧 / Python 3.12 LeRobot 写入）+ 旁路文件 + episode 服务。 | `OPEN`（规划，第 1 项） |
+| `B-27` | **P1（M4）** | `recorder` & `lerobot_writer` | 录制链路：旧契约特征 + 两进程（ROS 3.10 组帧 / Python 3.12 LeRobot 写入）+ 旁路文件 + episode 服务。 | `DONE`（Round 15；相机图像随 B-28 接入） |
 | `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `OPEN`（规划，第 2 项） |
 | `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `OPEN`（规划，第 3 项） |
 | `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 回零 / 探底向导。 | `OPEN`（规划，第 4 项） |
 | `B-31` | **P2（M5）** | web & 各节点参数 | 在线参数配置与 overrides.yaml 持久化。 | `OPEN`（规划，第 5 项） |
-| `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `OPEN`（规划，第 6 项） |
+| `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃已完成；数据集页与质检待做） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
