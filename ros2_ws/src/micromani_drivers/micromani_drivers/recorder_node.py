@@ -72,6 +72,7 @@ class RecorderNode(Node):
             return SubprocessWriter(py, script, str(log_dir / f"lerobot_writer_{time.strftime('%Y%m%d')}.log"))
 
         self.core = RecorderCore(station, RecorderConfig(fps=fps, record_force=record_force, force_warn_n=warn), factory)
+        self.core.root = self.root           # 未打开数据集时界面也显示实际根目录
         self._op = threading.Lock()          # 状态机 / 写入进程操作串行化；数据回调只进线程安全的缓冲，不拿这把锁
         self._prev_rec: bool | None = None
 
