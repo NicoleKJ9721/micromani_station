@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import signal
 import threading
+from dataclasses import replace
 
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
@@ -32,6 +33,7 @@ from micromani_hw.mc600 import MC600Client, detect_codec
 from micromani_hw.mc600 import protocol as p
 from micromani_hw.runtime import ArmLoop, ArmLoopConfig, ArmSnapshot, Target
 from micromani_hw.transport import SerialTransport
+from micromani_drivers.live_params import attach_live_params, positive6
 from micromani_msgs.msg import ArmState, ArmTarget, SafetyStatus
 from micromani_msgs.srv import Home, MoveAxes
 
@@ -79,6 +81,9 @@ class MC600Node(Node):
         if None in cfg.stop_acc:
             self.get_logger().warn("部分轴未取得 ACC 参数，缓停将发 acc=0（交给控制器处理，真机首次探底时核实）")
         self.loop = ArmLoop(client, cfg)
+        attach_live_params(self, {"default_velocity": lambda v: setattr(
+            self.loop, "cfg", replace(self.loop.cfg, default_velocity=tuple(float(x) for x in v)))},
+            {"default_velocity": positive6})
 
         ns = f"/{self.side}/arm"
         self.pub = self.create_publisher(ArmState, f"{ns}/state", 10)
@@ -182,7 +187,13 @@ class MC600Node(Node):
         msg.fault_code = s.fault_code
         msg.fault_text = s.fault_text
         msg.loop_rate_hz = float(s.loop_rate_hz)
-        self.pub.publish(msg)
+        if not self.context.ok():                         # Ctrl-C：上下文先于循环线程停下，最后一帧不发
+            return
+        try:
+            self.pub.publish(msg)
+        except Exception:  # noqa: BLE001  （关停竞态：上下文在检查之后失效）
+            if self.context.ok():
+                raise
 
     def destroy_node(self) -> bool:
         self._stop.set()

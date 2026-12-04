@@ -49,6 +49,12 @@ class FakeBackend:
         self.calls.append((f"home:{hw}:{axis_mask}", timeout_s))
         return self.reply
 
+    param_reply = (True, "已生效")
+
+    def call_set_params(self, node, params, timeout_s):
+        self.calls.append((f"params:{node}:{sorted(params)}", timeout_s))
+        return self.param_reply if node != "hkvl_hw_right" else (False, "节点未运行")
+
     def call_probe(self, hw, timeout_s):
         self.calls.append((f"probe:{hw}", timeout_s))
         return self.reply
@@ -209,3 +215,50 @@ def test_manual_routes():
 def test_manual_routes_absent_without_core(rig):
     client, _, _ = rig
     assert client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": 0.01}).status_code == 404
+
+
+def test_settings_routes(tmp_path, monkeypatch):
+    import shutil
+    from micromani_hw.settings import SettingsStore
+    monkeypatch.setenv("MICROMANI_NO_OVERRIDES", "0")
+    monkeypatch.delenv("MICROMANI_OVERRIDES", raising=False)
+    shutil.copy(ROOT / "config" / "sides.yaml", tmp_path / "sides.yaml")
+    st = SettingsStore(tmp_path / "sides.yaml")
+    cfg = st.config()
+    manual = ManualCore(cfg.arms, manual_config(cfg))
+    backend, events = FakeBackend(), EventLog()
+    client = TestClient(create_app(backend, web_config(cfg, False, manual), events, None, manual=manual, settings=st))
+    d = client.get("/api/settings").json()
+    assert {g["key"] for g in d["groups"]} >= {"teleop", "safety", "motion"} and d["snapshots"] == []
+    r = client.post("/api/settings", json={"changes": {
+        "nodes.teleop_mapper.translation_gain": [1, 0.2, 0.05],
+        "nodes.hkvl_node.lowpass_cutoff_hz": 30,
+        "nodes.manual.max_step": [3, 3, 3, 10, 10, 1],
+        "nodes.safety_supervisor.force_warn_n": [1.0, 1.0, 1.5],
+        "nodes.recorder.fps": 20}}).json()
+    assert r["success"], r
+    res = r["results"]
+    assert res["nodes.teleop_mapper.translation_gain"]["applied"] == "live"
+    assert res["nodes.hkvl_node.lowpass_cutoff_hz"]["applied"] == "failed"         # 右侧节点没跑：已保存，提示
+    assert res["nodes.manual.max_step"]["applied"] == "live" and manual.cfg.max_step[0] == 3.0
+    assert res["nodes.recorder.fps"]["applied"] == "restart" and "recorder" in r["restart"]
+    assert ("params:teleop_mapper:['translation_gain']", 2.0) in backend.calls
+    conf = client.get("/api/config").json()
+    assert conf["manual"]["max_step"][0] == 3.0 and conf["force_warn"][:3] == [1000.0, 1000.0, 1500.0]
+    assert (tmp_path / "overrides.yaml").exists()
+    r = client.post("/api/settings", json={"changes": {"arms.hw_left.soft_max": [25, 37.5, 37.5, 180, 70, -8]}}).json()
+    assert not r["success"] and "min 必须小于 max" in r["message"]
+    assert client.post("/api/settings/snapshots", json={"name": "a"}).json()["success"]
+    r = client.post("/api/settings/reset", json={"keys": ["nodes.manual.max_step"]}).json()
+    assert r["success"] and manual.cfg.max_step[0] == 1.0
+    assert client.post("/api/settings/reset", json={"keys": ["nope"]}).status_code == 400
+    r = client.post("/api/settings/snapshots/a/load").json()
+    assert r["success"] and manual.cfg.max_step[0] == 3.0
+    assert client.post("/api/settings/snapshots/zz/load").json()["success"] is False
+    assert client.delete("/api/settings/snapshots/a").json()["success"]
+    assert client.get("/api/settings").json()["snapshots"] == []
+
+
+def test_settings_absent_without_store(rig):
+    client, _, _ = rig
+    assert client.get("/api/settings").status_code == 404

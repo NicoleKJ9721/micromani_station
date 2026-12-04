@@ -26,6 +26,7 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 from micromani_hw.runtime.teleop import ControllerInput, SideConfig, TeleopConfig, TeleopMapper
+from micromani_drivers.live_params import attach_live_params
 from micromani_msgs.msg import ArmState, ArmTarget, GripperCommand, GripperState, SafetyStatus, TeleopStatus, XrState
 
 ACTIVE_STATES = (SafetyStatus.TELEOP, SafetyStatus.RECORDING)
@@ -36,6 +37,12 @@ def _controller(m) -> ControllerInput:
     return ControllerInput(position=(p.x, p.y, p.z), orientation=(q.x, q.y, q.z, q.w), tracked=m.tracked,
                            trigger=float(m.trigger), grip=float(m.grip), joystick=(float(m.joystick[0]),
                            float(m.joystick[1])), primary=m.primary_button, secondary=m.secondary_button)
+
+
+# 网页“硬件设置”可在线改的参数（settings.py 白名单的 teleop 组）
+LIVE = ("translation_gain", "rotation_gain", "deadband_mm", "deadband_deg", "max_step", "max_velocity", "hysteresis",
+        "one_euro_min_cutoff", "one_euro_beta", "joystick_speed", "gripper_open_mm", "gripper_closed_mm",
+        "gripper_force_pct", "gripper_speed_pct")
 
 
 class TeleopMapperNode(Node):
@@ -100,8 +107,14 @@ class TeleopMapperNode(Node):
             self._grip_pub[hw] = self.create_publisher(GripperCommand, f"/{hw}/gripper/command", 10)
         self._status_pub = self.create_publisher(TeleopStatus, "/teleop/status", 10)
         self.create_timer(1.0 / self.rate_hz, self._on_timer)
+        self._pending: dict = {}
+        attach_live_params(self, {name: (lambda v, n=name: self._queue(n, v)) for name in LIVE})
         self.get_logger().info(f"左手 → {cfg.sides[0].hw_side or '（不用）'}，右手 → {cfg.sides[1].hw_side or '（不用）'}，"
                                f"{self.rate_hz} Hz，平移增益 {list(cfg.translation_gain)}，旋转增益 {list(cfg.rotation_gain)}")
+
+    def _queue(self, name: str, value) -> None:
+        with self._lock:
+            self._pending[name] = list(value) if isinstance(value, (list, tuple)) else value
 
     # ------------------------------------------------------------ 输入
     def _on_xr(self, m: XrState) -> None:
@@ -129,6 +142,9 @@ class TeleopMapperNode(Node):
             arm_pos = {hw: (pos if now - t <= self.arm_state_timeout_s and pos else None)
                        for hw, (t, pos) in self._arm.items()}
             grip = {hw: (v if now - t <= self.arm_state_timeout_s else None) for hw, (t, v) in self._grip.items()}
+            pending, self._pending = self._pending, {}
+        if pending:
+            self.mapper.update(**pending)                   # 与 step 同线程：离合释放后以当前位置重新取参考
         if xr is not None and not xr.connected:
             xr_t = None                                     # 头显报未连接：当作无数据
         ctrls = [_controller(xr.left), _controller(xr.right)] if xr is not None else [ControllerInput(), ControllerInput()]

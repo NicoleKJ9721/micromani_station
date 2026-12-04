@@ -155,7 +155,13 @@ class PGEANode(Node):
         msg.error_text = s.error_text
         msg.fault_text = s.fault_text
         msg.loop_rate_hz = float(s.loop_rate_hz)
-        self.pub.publish(msg)
+        if not self.context.ok():                         # Ctrl-C：上下文先于循环线程停下，最后一帧不发
+            return
+        try:
+            self.pub.publish(msg)
+        except Exception:  # noqa: BLE001  （关停竞态：上下文在检查之后失效）
+            if self.context.ok():
+                raise
 
     def destroy_node(self) -> bool:
         self._stop.set()

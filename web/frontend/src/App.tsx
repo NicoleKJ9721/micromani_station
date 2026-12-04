@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Bot, Cpu, Database, LayoutDashboard, PlayCircle, Settings2 } from "lucide-react";
+import { AlertTriangle, Bot, Cpu, Database, LayoutDashboard, PlayCircle, Settings2, SlidersHorizontal } from "lucide-react";
+import { SettingsPage } from "./settings";
 import { fetchConfig, postAction, useSnapshot } from "./api";
 import { forceOver, fresh, useForceAlarmCount, useHistory, worst, type Level } from "./model";
 import { CAM_LABEL, CameraWall, cameraLevel, Dot, HandCard, HandCharts, HW_LABEL, RecordBar } from "./operate";
@@ -7,13 +8,14 @@ import { EventLog, SideColumn, XrPanel } from "./panels";
 import { S, STATE_LABEL, type ActionResult, type HwSide, type Snapshot, type StationConfig } from "./types";
 import { Button } from "./ui";
 
-type Page = "operate" | "dataset" | "model" | "auto" | "devices";
+type Page = "operate" | "dataset" | "model" | "auto" | "devices" | "settings";
 const NAV: { id: Page; label: string; icon: typeof Cpu }[] = [
   { id: "operate", label: "操作台", icon: LayoutDashboard },
   { id: "dataset", label: "数据集", icon: Database },
   { id: "model", label: "模型", icon: Bot },
   { id: "auto", label: "自动", icon: PlayCircle },
   { id: "devices", label: "设备", icon: Settings2 },
+  { id: "settings", label: "设置", icon: SlidersHorizontal },
 ];
 const STATE_LV: Record<number, Level | "rec"> = { 0: "none", 1: "ok", 2: "warn", 3: "ok", 4: "rec", 5: "error" };
 interface Toast { id: number; ok: boolean; text: string }
@@ -86,6 +88,12 @@ export default function App() {
     return r;
   }, []);
   const busy = useCallback((p: string) => pending.has(p), [pending]);
+  const notify = useCallback((ok: boolean, text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-3), { id, ok, text }]);
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ok ? 5000 : 9000);
+  }, []);
+  const reloadConfig = useCallback(() => { fetchConfig().then(setStation).catch(() => undefined); }, []);
   const estop = useCallback(() => act("safety/estop", "急停"), [act]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === "Escape") estop(); };
@@ -183,6 +191,7 @@ export default function App() {
             </aside>
           </div>
         )}
+        {station && page === "settings" && <SettingsPage notify={notify} onChanged={reloadConfig} />}
         {station && (page === "dataset" || page === "model" || page === "auto") && (
           <div className="placeholder">
             <b>{NAV.find((n) => n.id === page)?.label}</b>

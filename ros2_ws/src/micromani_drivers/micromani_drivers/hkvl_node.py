@@ -22,6 +22,7 @@ from rclpy.qos import qos_profile_sensor_data
 from std_srvs.srv import Trigger
 
 from micromani_hw.hkvl.sensor import HkvlSensor
+from micromani_drivers.live_params import attach_live_params, in_range, sign6
 from micromani_msgs.msg import ForceStatus
 
 
@@ -50,10 +51,18 @@ class HkvlNode(Node):
         self.create_service(Trigger, f"/{self.side}/force/tare", self._srv_tare, callback_group=ReentrantCallbackGroup())
         self.create_timer(1.0 / publish_hz, self._publish, callback_group=MutuallyExclusiveCallbackGroup())
         self.create_timer(0.5, self._status, callback_group=MutuallyExclusiveCallbackGroup())
+        attach_live_params(self, {"lowpass_cutoff_hz": self._set_cutoff, "axis_sign": self._set_sign},
+                           {"lowpass_cutoff_hz": in_range(0.0, 500.0), "axis_sign": sign6})
         self._reader = threading.Thread(target=self._read_loop, name=f"hkvl_{self.side}", daemon=True)
         self._reader.start()
         self.get_logger().info(f"HKVL {self.side}：{self.port} @ {self.baud}，方向 {sign}，低通 {cutoff:g} Hz，"
                                f"发布 {publish_hz:g} Hz")
+
+    def _set_cutoff(self, v) -> None:
+        self.sensor.set_lowpass(float(v))
+
+    def _set_sign(self, v) -> None:
+        self.sensor.set_axis_sign([float(x) for x in v])
 
     # ------------------------------------------------------------ 读线程
     def _read_loop(self) -> None:

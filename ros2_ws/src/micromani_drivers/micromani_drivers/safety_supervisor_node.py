@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import signal
 import threading
+from dataclasses import replace
 import time
 
 import rclpy
@@ -28,6 +29,7 @@ from rclpy.node import Node
 from std_srvs.srv import Trigger
 
 from micromani_hw.runtime.safety import ArmStatus, GripperStatus, SafetyConfig, SafetySupervisor, XrStatus
+from micromani_drivers.live_params import attach_live_params, positive6
 from micromani_msgs.msg import ArmState, GripperState, SafetyStatus, XrState
 
 
@@ -51,6 +53,12 @@ class SafetySupervisorNode(Node):
         self.rate_hz = float(self.declare_parameter("rate_hz", 20.0).value)
         self.sup = SafetySupervisor(cfg)
         self._lock = threading.Lock()          # 多线程执行器下，状态机只在锁内读写
+        live = {"following_error_limit": lambda v: self._set_cfg(following_error_limit=tuple(float(x) for x in v)),
+                "following_error_ticks": lambda v: self._set_cfg(following_error_ticks=int(v)),
+                "heartbeat_timeout_s": lambda v: self._set_cfg(heartbeat_timeout_s=float(v)),
+                "require_xr": lambda v: self._set_cfg(xr_required=bool(v)),
+                "xr_timeout_s": lambda v: self._set_cfg(xr_timeout_s=float(v))}
+        attach_live_params(self, live, {"following_error_limit": positive6})
 
         self.pub = self.create_publisher(SafetyStatus, "/safety/status", 10)
         for side in cfg.arms:
@@ -85,6 +93,10 @@ class SafetySupervisorNode(Node):
                                f"跟随误差阈值 {list(cfg.following_error_limit)} × {cfg.following_error_ticks} 帧")
 
     # ------------------------------------------------------------ 输入
+    def _set_cfg(self, **changes) -> None:
+        with self._lock:
+            self.sup.cfg = replace(self.sup.cfg, **changes)
+
     def _on_arm(self, side: str, m: ArmState) -> None:
         st = ArmStatus(time.monotonic(), m.online, list(m.following_error), list(m.axis_running))
         with self._lock:

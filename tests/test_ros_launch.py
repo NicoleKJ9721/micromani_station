@@ -102,11 +102,49 @@ def web_checks(port: int, spin) -> None:
         assert time.monotonic() < deadline, "使能后快照未进入 ARMED"
         time.sleep(0.05)
     manual_checks(base)
+    settings_checks(base)
     assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
     assert httpx.post(f"{base}/api/safety/bogus", timeout=2).status_code == 404
     time.sleep(0.3)
     texts = [e["text"] for e in httpx.get(f"{base}/api/snapshot", timeout=1).json()["events"]]
     assert any("就绪 → 已使能" in x for x in texts) and any("硬件左臂 夹爪初始化" in x for x in texts), texts
+
+
+def settings_checks(base: str) -> None:
+    """B-31：热更新经 ROS 参数服务到节点；网关本地参数立即反映；需重启的只保存；交叉校验；快照。"""
+    import httpx                                           # noqa: PLC0415
+    post = lambda path, body=None: httpx.post(f"{base}/api/settings{path}", json=body, timeout=10).json()  # noqa: E731
+    items = {i["key"]: i for i in httpx.get(f"{base}/api/settings", timeout=5).json()["items"]}
+    assert items["nodes.teleop_mapper.translation_gain"]["value"] == [0.5, 0.15, 0.03]
+    r = post("", {"changes": {"nodes.teleop_mapper.translation_gain": [0.8, 0.2, 0.04],
+                              "nodes.hkvl_node.lowpass_cutoff_hz": 20.0,
+                              "arms.hw_left.hkvl.axis_sign": [1, 1, -1, 1, 1, -1],
+                              "nodes.safety_supervisor.following_error_ticks": 4,
+                              "nodes.mc600_node.default_velocity": [2.0] * 6,
+                              "nodes.manual.max_step": [2.0, 2.0, 2.0, 10.0, 10.0, 1.0],
+                              "arms.hw_right.soft_max": [24.0, 37.5, 37.5, 180.0, 70.0, 7.5]}})
+    assert r["success"], r
+    res = r["results"]
+    for k in ("nodes.teleop_mapper.translation_gain", "nodes.hkvl_node.lowpass_cutoff_hz", "arms.hw_left.hkvl.axis_sign",
+              "nodes.safety_supervisor.following_error_ticks", "nodes.mc600_node.default_velocity", "nodes.manual.max_step"):
+        assert res[k]["applied"] == "live", (k, res[k])
+    assert res["arms.hw_right.soft_max"]["applied"] == "restart" and "teleop_mapper" in r["restart"]
+    assert httpx.get(f"{base}/api/config", timeout=2).json()["manual"]["max_step"][0] == 2.0
+    r = post("", {"changes": {"arms.hw_left.soft_min": [-25.0, -37.5, -37.5, -180.0, -70.0, 8.0]}})
+    assert not r["success"] and "min 必须小于 max" in r["message"], r
+    r = post("", {"changes": {"nodes.teleop_mapper.translation_gain": [0.8, 0.2]}})
+    assert not r["success"], r
+    assert post("/snapshots", {"name": "测试快照"})["success"]
+    r = post("/reset", {"keys": ["nodes.teleop_mapper.translation_gain", "arms.hw_right.soft_max"]})
+    assert r["success"] and r["results"]["nodes.teleop_mapper.translation_gain"]["applied"] == "live", r
+    items = {i["key"]: i for i in httpx.get(f"{base}/api/settings", timeout=5).json()["items"]}
+    assert not items["nodes.teleop_mapper.translation_gain"]["overridden"]
+    assert items["nodes.hkvl_node.lowpass_cutoff_hz"]["overridden"]
+    r = post("/snapshots/测试快照/load")
+    assert r["success"] and r["results"]["nodes.teleop_mapper.translation_gain"]["applied"] == "live", r
+    snaps = httpx.get(f"{base}/api/settings", timeout=5).json()["snapshots"]
+    assert [s["name"] for s in snaps] == ["测试快照"]
+    assert httpx.delete(f"{base}/api/settings/snapshots/测试快照", timeout=5).json()["success"]
 
 
 def manual_checks(base: str) -> None:
@@ -229,7 +267,8 @@ def test_station_launch_brings_up_everything(tmp_path):
     cfg_path = tmp_path / "config" / "sides.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
 
-    env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")  # 节点用 venv 的 python
+    env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",  # 节点用 venv 的 python
+               MICROMANI_NO_OVERRIDES="0")                     # 硬件设置写到临时 config/overrides.yaml
     launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               start_new_session=True,      # 后台任务里 SIGINT 是忽略的；子进程恢复默认，才像终端 Ctrl-C

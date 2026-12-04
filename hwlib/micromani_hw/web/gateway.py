@@ -10,6 +10,10 @@
   POST /api/arm/{hw}/probe             只读控制器参数（全部轴参数 + 输入口），返回 {success, message, data}
   POST /api/manual/{hw}/jog            {axis, delta, speed}：语义轴点动（mm / deg），只在 ARMED；越软限位拒绝
   POST /api/manual/{hw}/goto           {axis, target, speed}：语义轴绝对定位，只在 ARMED；越软限位拒绝
+  GET  /api/settings                   “硬件设置”白名单、当前值、出厂值、快照列表（B-31）
+  POST /api/settings                   {changes: {键: 值}}：校验 → 能热更新的经 ROS 参数服务立即生效 → 写 overrides.yaml
+  POST /api/settings/reset             {keys: [...]}：恢复 sides.yaml 出厂值
+  POST /api/settings/snapshots         {name}：把当前 overrides 存为快照；…/{name}/load 加载；DELETE …/{name} 删除
   POST /api/manual/{hw}/home           {axes}：语义轴位掩码，控制器回零，只在 ARMED
   POST /api/force/{hw}/{name}          tare（六维力去皮，传感器须静止不受力）
   POST /api/recorder/dataset           {name, task}：打开 / 新建数据集，或只改任务（micromani_msgs/SetDataset）
@@ -38,7 +42,8 @@ from pydantic import BaseModel, Field
 
 from micromani_hw.camera.ring import RingReader, open_reader, ring_path
 from micromani_hw.config import CAMERA_KEYS, HW_SIDES, StationConfig
-from micromani_hw.runtime.manual import ManualCore
+from micromani_hw.runtime.manual import ManualCore, manual_config
+from micromani_hw.settings import BY_KEY, SettingsStore
 
 SAFETY_ACTIONS = ("estop", "ack", "arm", "disarm", "start_teleop", "stop_teleop", "start_recording", "stop_recording")
 GRIPPER_ACTIONS = ("initialize", "enable", "disable", "clear_error")
@@ -54,6 +59,7 @@ ESTOP_TIMEOUT_S = 1.0
 MOVE_TIMEOUT_S = 3.0                            # 驱动服务内部等 2 s
 HOME_TIMEOUT_S = 4.0
 PROBE_TIMEOUT_S = 6.0
+SETTINGS_TIMEOUT_S = 2.0
 
 ACTION_LABEL = {
     "estop": "急停", "ack": "复位急停", "arm": "使能", "disarm": "失能", "start_teleop": "开始遥操作",
@@ -74,6 +80,7 @@ class Backend(Protocol):
                   timeout_s: float) -> tuple[bool, str]: ...
     def call_home(self, hw: str, axis_mask: int, timeout_s: float) -> tuple[bool, str]: ...
     def call_probe(self, hw: str, timeout_s: float) -> tuple[bool, str]: ...
+    def call_set_params(self, node: str, params: dict[str, Any], timeout_s: float) -> tuple[bool, str]: ...
     def arm_feedback(self, hw: str) -> tuple[list[float] | None, float, int | None]:
         """(指令位置·物理轴, 距最近一帧的秒数, 安全状态)。"""
         ...
@@ -89,6 +96,18 @@ class GotoRequest(BaseModel):
     axis: int = Field(ge=0, le=5)
     target: float
     speed: float = 0.0
+
+
+class SettingsRequest(BaseModel):
+    changes: dict[str, Any]
+
+
+class ResetRequest(BaseModel):
+    keys: list[str]
+
+
+class SnapshotRequest(BaseModel):
+    name: str
 
 
 class HomeRequest(BaseModel):
@@ -202,10 +221,12 @@ class Previewer:
 
 def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
                static_dir: Path | None = None, push_hz: float = 10.0, previewer: Previewer | None = None,
-               preview_fps: float = 15.0, manual: ManualCore | None = None) -> FastAPI:
+               preview_fps: float = 15.0, manual: ManualCore | None = None,
+               settings: SettingsStore | None = None) -> FastAPI:
     app = FastAPI(title="micromani_station gateway", docs_url="/api/docs", openapi_url="/api/openapi.json")
     hw_sides = set(station.get("arms", {})) or set(HW_SIDES)
     manual_lock = threading.Lock()
+    settings_lock = threading.Lock()
 
     def run(service: str, name: str, who: str) -> dict[str, Any]:
         timeout = ESTOP_TIMEOUT_S if name == "estop" else SLOW_TIMEOUT_S.get(name, DEFAULT_TIMEOUT_S)
@@ -272,6 +293,113 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
                 events.add("warn", f"{HW_LABEL.get(hw, hw)} 点动失败：{msg}")
                 return {"success": False, "message": msg}
         return {"success": True, "message": plan.message, "target": plan.semantic_target}
+
+    # ------------------------------------------------------------ 硬件设置（B-31）
+    def _settings() -> SettingsStore:
+        if settings is None:
+            raise HTTPException(404, "硬件设置未启用")
+        return settings
+
+    def apply_settings(changes: dict[str, Any], what: str) -> dict[str, Any]:
+        st = _settings()
+        with settings_lock:
+            plan = st.plan(changes)
+            if not plan.ok:
+                events.add("warn", f"{what}被拒：{plan.message}")
+                return {"success": False, "message": plan.message, "results": {}}
+            results: dict[str, dict[str, Any]] = {k: {"ok": True, "applied": "saved"} for k in plan.values}
+            problems: list[str] = []
+            for node, keys in plan.live.items():
+                params: dict[str, Any] = {}
+                for k in keys:
+                    for n, param in BY_KEY[k].live:
+                        if n == node:
+                            params[param] = BY_KEY[k].ros_value(plan.values[k])
+                ok, msg = backend.call_set_params(node, params, SETTINGS_TIMEOUT_S)
+                for k in keys:
+                    r = results[k]
+                    if ok and r.get("applied") != "failed":
+                        r["applied"] = "live"
+                    elif not ok:
+                        r.update(applied="failed", message=f"{node}：{msg}")
+                if not ok:
+                    problems.append(f"{node}：{msg}")
+            try:
+                st.commit(plan.values)
+            except Exception as exc:  # noqa: BLE001
+                events.add("error", f"{what}：写 overrides.yaml 失败：{exc}")
+                return {"success": False, "message": f"写 overrides.yaml 失败：{exc}", "results": results}
+            if plan.local:
+                cfg = st.config()
+                if manual is not None:
+                    manual.cfg = manual_config(cfg)
+                station.update(web_config(cfg, bool(station.get("recording_available")), manual))
+                for k in plan.local:
+                    results[k]["applied"] = "live"
+            restart_only = sorted({n for k in plan.values for n in BY_KEY[k].restart if not BY_KEY[k].live})
+            for k in plan.values:
+                if not BY_KEY[k].live and not BY_KEY[k].local:
+                    results[k]["applied"] = "restart"
+        labels = "、".join(BY_KEY[k].label for k in plan.values)
+        msg = f"已保存：{labels}"
+        if restart_only:
+            msg += f"；需重启生效：{'、'.join(restart_only)}"
+        if problems:
+            msg += f"；在线生效失败（已保存，重启后生效）：{'；'.join(problems)}"
+        events.add("warn" if problems else "info", f"{what}：{msg}")
+        return {"success": True, "message": msg, "results": results, "restart": restart_only}
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, Any]:
+        st = _settings()
+        with settings_lock:
+            return clean(st.describe())
+
+    @app.post("/api/settings")
+    def post_settings(req: SettingsRequest) -> dict[str, Any]:
+        return apply_settings(req.changes, "参数修改")
+
+    @app.post("/api/settings/reset")
+    def reset_settings(req: ResetRequest) -> dict[str, Any]:
+        st = _settings()
+        bad = [k for k in req.keys if k not in BY_KEY]
+        if bad or not req.keys:
+            raise HTTPException(400, f"未知参数：{bad}" if bad else "没有要恢复的参数")
+        return apply_settings(st.base_values(req.keys), "恢复出厂值")
+
+    @app.post("/api/settings/snapshots")
+    def save_snapshot(req: SnapshotRequest) -> dict[str, Any]:
+        st = _settings()
+        try:
+            with settings_lock:
+                msg = st.save_snapshot(req.name.strip())
+        except (ValueError, RuntimeError) as exc:
+            return {"success": False, "message": str(exc)}
+        events.add("info", msg)
+        return {"success": True, "message": msg}
+
+    @app.post("/api/settings/snapshots/{name}/load")
+    def load_snapshot(name: str) -> dict[str, Any]:
+        st = _settings()
+        try:
+            with settings_lock:
+                changes = st.snapshot_changes(name)
+        except ValueError as exc:
+            return {"success": False, "message": str(exc)}
+        if not changes:
+            return {"success": True, "message": f"快照 {name} 与当前参数相同", "results": {}}
+        return apply_settings(changes, f"加载快照 {name}")
+
+    @app.delete("/api/settings/snapshots/{name}")
+    def delete_snapshot(name: str) -> dict[str, Any]:
+        st = _settings()
+        try:
+            with settings_lock:
+                st.delete_snapshot(name)
+        except ValueError as exc:
+            return {"success": False, "message": str(exc)}
+        events.add("info", f"快照 {name} 已删除")
+        return {"success": True, "message": f"快照 {name} 已删除"}
 
     @app.post("/api/manual/{hw}/goto")
     def manual_goto(hw: str, req: GotoRequest) -> dict[str, Any]:

@@ -37,11 +37,14 @@ from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
 from micromani_hw.runtime.manual import ManualCore, manual_config
+from micromani_hw.settings import SettingsStore
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
                                       Previewer, create_app, web_config)
 from micromani_msgs.msg import (ArmState, CameraStatus, ForceStatus, GripperCommand, GripperState, RecorderStatus, SafetyStatus,
                                 TeleopStatus, XrState)
 from micromani_msgs.srv import Home, MoveAxes, SetDataset
+from rcl_interfaces.srv import SetParameters
+from rclpy.parameter import Parameter
 
 STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
               SafetyStatus.TELEOP: "TELEOP", SafetyStatus.RECORDING: "RECORDING",
@@ -126,6 +129,9 @@ class WebGatewayNode(Node):
         self._move_clients = {hw: self.create_client(MoveAxes, f"/{hw}/arm/move", callback_group=group) for hw in self.hw_sides}
         self._home_clients = {hw: self.create_client(Home, f"/{hw}/arm/home", callback_group=group) for hw in self.hw_sides}
         manual = ManualCore(cfg.arms, manual_config(cfg))
+        self._group = group
+        self._param_clients: dict[str, object] = {}
+        settings = SettingsStore(cfg_path)
 
         try:
             previewer = Previewer()
@@ -133,7 +139,7 @@ class WebGatewayNode(Node):
             previewer = None
             self.get_logger().warning("没有 OpenCV，相机预览不可用")
         app = create_app(self, web_config(cfg, recording, manual), self.events, static_dir, push_hz, previewer, preview_fps,
-                         manual=manual)
+                         manual=manual, settings=settings)
         ucfg = dict(host=self.host, port=self.port, log_level="warning", lifespan="off")
         try:                                                  # 预览是长连接：退出时最多等 1 s
             server_cfg = uvicorn.Config(app, timeout_graceful_shutdown=1, **ucfg)
@@ -253,6 +259,24 @@ class WebGatewayNode(Node):
         if cli is None:
             return False, f"没有臂 {hw}"
         return self._call(cli, Home.Request(axis_mask=int(axis_mask)), f"/{hw}/arm/home", timeout_s)
+
+    def call_set_params(self, node, params, timeout_s):
+        cli = self._param_clients.get(node)
+        if cli is None:
+            cli = self._param_clients[node] = self.create_client(SetParameters, f"/{node}/set_parameters",
+                                                                 callback_group=self._group)
+        req = SetParameters.Request()
+        req.parameters = [Parameter(name, value=v).to_parameter_msg() for name, v in params.items()]
+        if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
+            return False, "节点未运行"
+        done = threading.Event()
+        fut = cli.call_async(req)
+        fut.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout_s):
+            cli.remove_pending_request(fut)
+            return False, f"超时（{timeout_s:.0f} s）"
+        bad = [f"{name}：{r.reason}" for name, r in zip(params, fut.result().results) if not r.successful]
+        return (False, "；".join(bad)) if bad else (True, "已生效")
 
     def call_probe(self, hw, timeout_s):
         return self.call_trigger(f"/{hw}/arm/probe", timeout_s)

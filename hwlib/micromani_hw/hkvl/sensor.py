@@ -63,6 +63,20 @@ class HkvlSensor:
         self.tare_job: TareJob | None = None
         self.last_tare: dict | None = None
 
+    # ------------------------------------------------------------ 在线修改（B-31）
+    def set_lowpass(self, cutoff_hz: float) -> None:
+        if not 0.0 <= cutoff_hz <= 500.0:
+            raise ValueError("低通截止须在 [0, 500] Hz")
+        with self._lock:
+            self.cutoff = float(cutoff_hz)
+
+    def set_axis_sign(self, axis_sign) -> None:
+        if len(axis_sign) != 6 or any(s not in (-1, 1) for s in axis_sign):
+            raise ValueError("axis_sign 必须是 6 个 ±1")
+        with self._lock:
+            self.axis_sign = [float(s) for s in axis_sign]
+            self.filtered = None                        # 方向变了：滤波状态从新值重新开始，避免慢慢翻转
+
     # ------------------------------------------------------------ 数据流
     def feed(self, data: bytes, t: float) -> list[Sample]:
         """一批收到的字节（同一收包时刻 t）。"""

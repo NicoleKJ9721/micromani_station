@@ -2,12 +2,18 @@
 
 左右映射、轴映射、软限位只在 sides.yaml 定义一次（docs/坐标与轴序契约.md §2）；
 launch 文件和以后的 recorder / gateway 都通过这里取值，不各自硬编码。
+
+网页“硬件设置”改过的参数存在同目录的 overrides.yaml（不进 git），load() 时深度合并在 sides.yaml 之上
+（B-31）；环境变量 MICROMANI_NO_OVERRIDES=1 时忽略，MICROMANI_OVERRIDES=<文件> 改位置（测试用）。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import copy
+import os
 
 import yaml
 
@@ -186,6 +192,44 @@ def _cameras(raw: Any) -> dict[str, Any]:
     return out
 
 
-def load(path: str | Path) -> StationConfig:
-    with open(path, encoding="utf-8") as f:
-        return parse(yaml.safe_load(f))
+OVERRIDES_NAME = "overrides.yaml"
+
+
+def overrides_path(path: str | Path) -> Path:
+    """默认与 sides.yaml 同目录；环境变量 MICROMANI_OVERRIDES 可指定别处（测试用临时目录）。"""
+    env = os.environ.get("MICROMANI_OVERRIDES", "")
+    return Path(env).expanduser() if env else Path(path).with_name(OVERRIDES_NAME)
+
+
+def deep_merge(base: Any, over: Any) -> Any:
+    """映射逐键合并；其余（含列表）整体替换。不改动输入。"""
+    if isinstance(base, dict) and isinstance(over, dict):
+        out = copy.deepcopy(base)
+        for k, v in over.items():
+            out[k] = deep_merge(base[k], v) if k in base else copy.deepcopy(v)
+        return out
+    return copy.deepcopy(over)
+
+
+def read_yaml(path: str | Path) -> dict:
+    p = Path(path)
+    if not p.exists():
+        return {}
+    with open(p, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def use_overrides(overrides: bool | None) -> bool:
+    return overrides if overrides is not None else os.environ.get("MICROMANI_NO_OVERRIDES", "") not in ("1", "true")
+
+
+def load_raw(path: str | Path, overrides: bool | None = None) -> dict:
+    base = read_yaml(path)
+    if not base:
+        raise ConfigError(f"配置文件为空或不存在：{path}")
+    return deep_merge(base, read_yaml(overrides_path(path))) if use_overrides(overrides) else base
+
+
+def load(path: str | Path, overrides: bool | None = None) -> StationConfig:
+    return parse(load_raw(path, overrides))

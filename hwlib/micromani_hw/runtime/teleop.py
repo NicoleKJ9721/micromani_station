@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import replace, dataclass, field
 from typing import Sequence
 
 AXES = 6
@@ -237,6 +237,24 @@ class TeleopMapper:
         for s in self._s:
             s.filt_pos = OneEuro(self.cfg.one_euro_min_cutoff, self.cfg.one_euro_beta)
             s.filt_rot = OneEuro(self.cfg.one_euro_min_cutoff, self.cfg.one_euro_beta)
+
+    def update(self, **changes) -> None:
+        """在线改参数（B-31）。只允许改 TeleopConfig 的顶层字段；改完所有离合释放——握持键仍按着时下一周期
+        以当前位置重新取参考，不会因增益变化而跳变。滤波参数变了就重建滤波器。须与 step() 在同一线程调用。"""
+        bad = [k for k in changes if k not in TeleopConfig.__dataclass_fields__ or k == "sides"]
+        if bad:
+            raise KeyError(f"不能在线修改：{bad}")
+        conv = {k: (tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in changes.items()}
+        self.cfg = replace(self.cfg, **conv)
+        for s in self._s:
+            if s.clutch:
+                self._release(s)
+            if "one_euro_min_cutoff" in changes or "one_euro_beta" in changes:
+                s.filt_pos = OneEuro(self.cfg.one_euro_min_cutoff, self.cfg.one_euro_beta)
+                s.filt_rot = OneEuro(self.cfg.one_euro_min_cutoff, self.cfg.one_euro_beta)
+            if any(k.startswith("gripper_") for k in changes):
+                s.gripper_synced = False                 # 开合映射变了：重新对位接管
+                s.gripper_last = None
 
     # -------------------------------------------------------------- 主入口
     def step(self, now: float, active: bool, controllers: Sequence[ControllerInput], input_stamp: float | None,

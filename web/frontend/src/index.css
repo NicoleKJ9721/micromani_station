@@ -256,3 +256,29 @@ h2, h3 { margin: 0; }
 input.num { width: 64px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; color: var(--tx); padding: 3px 6px; font-size: 12px; font-family: inherit; }
 input.num.bad { border-color: var(--err); }
 .goto { display: flex; gap: 2px; justify-content: flex-end; align-items: center; }
+
+/* 硬件设置（B-31） */
+.settings { display: grid; grid-template-columns: 210px 1fr; gap: 12px; padding: 12px; align-items: start; height: 100%; overflow: auto; }
+.settings-nav { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; }
+.settings-tab { display: flex; justify-content: space-between; align-items: center; background: transparent; border: 1px solid transparent;
+  color: var(--tx2); padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; text-align: left; }
+.settings-tab:hover { background: var(--panel2); }
+.settings-tab.on { background: var(--panel2); border-color: var(--line); color: var(--tx); }
+.settings-snaps { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.snap-new { display: flex; gap: 4px; }
+.snap-row { display: flex; align-items: center; gap: 2px; font-size: 12px; }
+.snap-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overrides-path { word-break: break-all; }
+input.txt, select.txt { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; color: var(--tx);
+  padding: 3px 6px; font-size: 12px; font-family: inherit; min-width: 0; flex: 1; }
+input.num.wide { width: 260px; }
+.settings-help { font-size: 12px; margin-bottom: 8px; }
+.settings-table { width: 100%; border-collapse: collapse; }
+.settings-table td { padding: 8px 6px; border-top: 1px solid var(--line); vertical-align: top; font-size: 13px; }
+.settings-table tr.dirty td { background: rgba(234, 179, 8, 0.06); }
+.set-label { width: 30%; }
+.set-label .small { font-size: 11px; margin-top: 2px; }
+.set-meta { width: 210px; text-align: right; white-space: nowrap; }
+.set-meta > * { margin-left: 4px; }
+.vec { display: flex; flex-wrap: wrap; gap: 6px; }
+.vec-el { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
