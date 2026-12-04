@@ -300,6 +300,7 @@ micromani_station/
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃；Round 20：**质检与数据集复核后端完成**（三级建议、meta/episodes.jsonl、旧平台形状的 /api/datasets 接口）；数据集页前端随旧界面迁移再接） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
+| `B-35` | **P1（M5）** | `web/compat` & 旧前端 | 沿用旧平台前端：在网关加“旧前端兼容层”（旧接口形状 + /ws 遥测帧 + 控制租约），按页分 5 期迁移，规划见五-D。 | `OPEN`（Round 20 规划完成；后端优先，逐期实现） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
 | `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
 | `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
@@ -352,6 +353,38 @@ micromani_station/
 **依赖硬件、到货后做**：B-14（缓停实测）、B-17（跟随误差阈值）、B-20（遥操作标定）、各轴映射与方向、MC600 运动中改目标实测、PGEA 寄存器核对、PICO 真机联调（B-22）、udev 序列号。
 
 **需要用户操作的安装**：清单在 kj-ubuntu 桌面 `~/桌面/待安装清单.md`（需要 sudo 的才列；不需要 sudo 的我自己装）。
+
+---
+
+### 五-D、B-35 旧前端兼容层规划（Round 20，2026-12-04）
+
+**目标**：界面沿用旧平台前端（`ccoxo/E2EAPP_MicroMani` 的 `frontend/`，React + Vite），尽量不改前端代码；新后端（ROS 2 节点 + 网关）在网关里加一层**兼容层** `web/compat.py`，把旧接口形状翻译到新功能上。新后端原生接口（`/api/snapshot`、`/api/manual/*`……）保持不变，兼容层只做翻译和门控转发，不自己发运动指令。
+
+**盘点**：旧后端共 102 个路由（101 个 HTTP + 1 个 `/ws`），旧前端实际调用约 85 个。按与新后端的关系分四类：
+
+| 类别 | 旧接口 | 新后端对应 | 工作量 |
+| --- | --- | --- | --- |
+| A 已对齐 | `/api/datasets` 列表 / 改名 / 删除、`episodes/{eid}` 详情 / 改 / 删、`stats`、`split`、`clean`、`review/save`、`frame_image` | B-32 已按旧形状实现 | 0 |
+| B1 遥测主通道 | `/ws`：`telemetry` 帧（jointPositions、gripperPositions、motionEnabled、forceLeft/Right、forceStatus、gripperStatus、dangerIndex、recording、episodeCount、frameCount、halOk、cameras、teleopHands、queueDepth、resource、processStatus）、`record_status`、`log`、`config` 消息、**控制租约**握手；`/api/health`、`/api/hardware/status` | 由网关 10 Hz 快照 + 事件日志 + 配置翻译；teleopHands 填 PICO 手柄；dangerIndex 由安全状态 / 力比值算 | **最大**，第 1 期 |
+| B2 安全与运动 | `motion/emergency_stop`、`motion/safety/acknowledge`、`motion/{side}/stop`、`enable_all / disable_all`、`manual_axis_move`、`{side}/home`、`home_all`、`motion/origin*`、`{side}/return_origin`、`motion/positions` | `/safety/*`、`/api/manual/*`、`/api/origin/*`（B-30 / B-31）；`enable/disable_all` 对应全局 ARMED / 下电（新平台没有逐轴使能）；`positive_limit_reference`、`return_home_reference` 对应 MC600 回零或返回“新平台不支持” | 中 |
+| B3 夹爪 / 力 / 相机 | `gripper/{side}/command / position / diagnose`、`force/{side}/tare`、`sensors/tare`、`cameras/{cam}/stream / snapshot / tuning/apply / enumerate / reconnect`、`cameras/microscope/candidates`、`cameras/wrists/identify / bind` | `/api/gripper/*`、HKVL 去皮、MJPEG、V4L2 控件（B-31）；**新增**：/dev/v4l/by-id 枚举、腕部相机识别与绑定（写 overrides） | 中 |
+| B4 设置 | `GET / PUT /api/settings`、`settings/apply`、`settings/snapshots*`、`settings/log_command` | SettingsStore（B-31）；需要一张“旧 AppSettings 字段 → 新参数键”的映射表，新平台没有的字段只读显示 | 中 |
+| B5 录制会话 | `record/session/create / finish`、`record/episode/save / discard`、`record/status`、`record/reset/skip`、`POST /api/datasets` | recorder 设数据集 + safety 开始 / 停止录制；旧前端的“会话”（目标条数、复位阶段、参与侧）在兼容层里维护一个轻量会话状态 | 中 |
+| B6 遥操作 / PICO | `teleop/state`、`teleop/mapping/status`、`teleop/clutch_toggle`、`teleop/speed`、`teleop/{side}/connect / disconnect`、`pico/adb/connect`、`pico/status/check`、`pico/network/auto-configure`、`pico/vision/*` | teleop_mapper / pico_bridge 状态；档位切换；adb 与状态检查可做；`vision` 归 B-33；Omega.7 专有的 `gravity_compensation`、`zero_force_feedback` 返回“新平台不适用” | 中 |
+| B7 回放到机器人 | `datasets/{id}/episodes/{eid}/replay/inspect / start`、`replay/status / stop` | **新增**：把录好的 action 轨迹低速、逐段经同一套手动门控回放（只在 ARMED，起点须先回到录制起点附近，越软限位拒绝，随时可停） | 中，需单独做安全设计 |
+| C 暂不做 | `auto/*`、`policy/*`、`models/*`、`fine_tune/*`、`stability/*`、`datasets/hub / export / push / file`、`hal/reconnect`、`runtime/*` | 模型推理 / 微调 / 推送属课题后续；先返回空列表或“新平台暂未提供”，页面不崩；`runtime/*` 返回 ok | 小 |
+
+**分期**（每期：兼容层 + 旧前端对应页面在模拟器上跑通 + 测试）：
+1. 骨架：旧前端拷入 `web/frontend`（替换现有前端，现有前端存档到分支），`apiBase` 指向网关；`/ws` 遥测帧、日志、配置、控制租约；`health / hardware/status`；急停 / 复位。验收：总览页（Dashboard）实时显示双臂、力、夹爪、相机。
+2. 手动与安全页：B2 + 夹爪 / 力（B3 前半）+ 工作原点。
+3. 录制与数据集页：B5 + A 类联调。
+4. 设置页：B4 + 相机识别 / 绑定 / V4L2（B3 后半）+ PICO（B6）。
+5. 回放到机器人（B7）与 C 类占位。
+
+**方法与约束**：
+- 契约以旧前端的 TypeScript 类型（`types.ts`、`api/index.ts`）为准；兼容层每个接口配一个用旧前端样例数据写的测试；旧前端自带的 vitest 测试能跑的尽量跑，当作契约测试。
+- 单位与侧序沿用旧平台（数据契约已一致）；遇到旧前端假设 Omega.7 / NI-DAQ 的地方，按 PICO / HKVL 填值，并在 `config` 消息里标明硬件型号。
+- 兼容层不绕过任何门控：所有运动类请求最终都走 `/api/manual/*` 同一条路径（只在 ARMED、越软限位拒绝、驱动再查）。
 
 ---
 
@@ -1158,3 +1191,7 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **测试**：新增 `test_quality.py`（活动侧 / 原点 / 夹爪起止、各级阈值、旁路健康、episodes.jsonl 并发追加、复核流程：改名 / 改状态 / 软删除 / 统计 / 清洗 / 划分 / 改数据集名 / 删除保护、parquet 曲线样本）；`test_gateway` 数据集路由；`test_recording` 保存记录含质检；launch 测试真录一条后走通 `/api/datasets` 列表、详情 {帧数} 个样本、mp4 取帧得 JPEG、改状态、统计、删除被拒。全部测试 260 passed。
 
 **下一步（B-35 规划）**：盘点旧平台前端用到的全部接口，逐个映射到新后端（已有 / 改形状 / 需新增 / 不再需要），作为迁移旧界面的依据。
+
+### [2026-12-04] `[Opus 5.5]` Round 20 补：B-35 旧前端兼容层规划
+
+按用户决定（界面沿用旧平台），盘点了旧后端 102 个路由与旧前端实际调用，逐个映射到新后端，规划见“五-D”。结论：数据集类已对齐（B-32）；最大工作量是 `/ws` 遥测帧与控制租约（第 1 期）；新增功能只有相机枚举 / 腕部相机绑定和“回放到机器人”；模型 / 微调 / 自动执行类先占位。下一步按五-D 第 1 期实现。
