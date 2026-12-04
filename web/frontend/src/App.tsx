@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Bot, Cpu, Database, LayoutDashboard, PlayCircle, Settings2 } from "lucide-react";
 import { fetchConfig, postAction, useSnapshot } from "./api";
 import { forceOver, fresh, useForceAlarmCount, useHistory, worst, type Level } from "./model";
-import { CameraWall, Dot, HandCard, HandCharts, HW_LABEL, RecordBar } from "./operate";
+import { CAM_LABEL, CameraWall, cameraLevel, Dot, HandCard, HandCharts, HW_LABEL, RecordBar } from "./operate";
 import { EventLog, SideColumn, XrPanel } from "./panels";
 import { S, STATE_LABEL, type ActionResult, type HwSide, type Snapshot, type StationConfig } from "./types";
 import { Button } from "./ui";
@@ -42,10 +42,19 @@ function chips(snap: Snapshot | null, station: StationConfig, link: string): Chi
   const xrLv: Level = !xr ? "none" : !fresh(xr) ? "error" : !xr.connected ? "warn" : xr.battery_percent >= 0 && xr.battery_percent < 20 ? "warn" : "ok";
   out.push({ key: "xr", page: "devices", level: xrLv,
     text: !xr ? "PICO 未启动" : !fresh(xr) ? "PICO 断流" : !xr.connected ? "PICO 未连接" : `PICO${xr.battery_percent >= 0 ? ` · 电量 ${xr.battery_percent}%` : ""}` });
-  out.push({ key: "cam", page: "devices", level: "none", text: "相机 未接入" });
+  const camKeys = station.cameras.filter((k) => station.camera_info?.[k]?.connected);
+  const cl = camKeys.map((k): [string, Level] => [k, cameraLevel(station, snap, k)[0]]);
+  const cb = cl.filter(([, l]) => l !== "ok");
+  out.push({ key: "cam", page: "devices", level: !camKeys.length ? "none" : worst(...cl.map(([, l]) => l)),
+    text: !camKeys.length ? "相机 未接入" : cb.length ? `相机 · ${cb.map(([k]) => CAM_LABEL[k] ?? k).join("、")}异常`
+      : `相机 ${camKeys.length}/${station.cameras.length}` });
   const fl = hws.map((hw) => fresh(snap?.force?.[hw]));
-  out.push({ key: "force", page: "devices", level: fl.every((x) => !x) ? "none" : fl.every(Boolean) ? "ok" : "warn",
-    text: fl.every((x) => !x) ? "六维力 未接入" : `六维力 ${fl.filter(Boolean).length}/${hws.length}` });
+  const fst = hws.map((hw) => snap?.force_status?.[hw]).filter((f) => f && f.age_s < 2);
+  const fBad = hws.filter((hw) => { const f = snap?.force_status?.[hw]; return f && f.age_s < 2 && !f.connected; });
+  out.push({ key: "force", page: "devices",
+    level: fBad.length ? "error" : fl.every((x) => !x) ? "none" : fl.every(Boolean) ? "ok" : "warn",
+    text: fBad.length ? `六维力 · ${fBad.map((h) => HW_LABEL[h]).join("、")}断开`
+      : fl.every((x) => !x) ? (fst.length ? "六维力 无数据" : "六维力 未接入") : `六维力 ${fl.filter(Boolean).length}/${hws.length}` });
   out.push({ key: "gw", page: "devices", level: link === "open" ? "ok" : "error", text: link === "open" ? "网关" : "网关断开" });
   return out;
 }
@@ -150,7 +159,7 @@ export default function App() {
           <>
             <div className="row1">
               <HandCard side="left" station={station} snap={snap} act={act} busy={busy} />
-              <CameraWall station={station} />
+              <CameraWall station={station} snap={snap} />
               <HandCard side="right" station={station} snap={snap} act={act} busy={busy} />
             </div>
             <div className="row2">

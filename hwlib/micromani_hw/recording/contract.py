@@ -68,7 +68,7 @@ RECORDING_FORMAT_METADATA: dict[str, Any] = {
 }
 
 
-def features(cameras: Sequence[str] = (), use_videos: bool = True) -> dict[str, Any]:
+def features(cameras: Sequence[Any] = (), use_videos: bool = True) -> dict[str, Any]:
     """LeRobotDataset.create 的 features（与旧平台 _native_features 相同；shape 用列表以便 JSON 传输）。"""
     f: dict[str, Any] = {
         "observation.state": {"dtype": "float32", "shape": [14], "names": list(STATE_FEATURE_NAMES)},
@@ -80,8 +80,8 @@ def features(cameras: Sequence[str] = (), use_videos: bool = True) -> dict[str, 
         "observation.gripper_current_valid": {"dtype": "float32", "shape": [2],
                                               "names": list(GRIPPER_CURRENT_VALID_FEATURE_NAMES)},
     }
-    for cam in cameras:
-        w, h = CAMERA_CAPTURE_SIZES[cam]
+    for cam in cameras:                       # "global" 用旧平台默认尺寸；(key, 宽, 高) 用相机配置的尺寸
+        cam, w, h = (cam, *CAMERA_CAPTURE_SIZES[cam]) if isinstance(cam, str) else cam
         f[CAMERA_FEATURE_KEYS[cam]] = {"dtype": "video" if use_videos else "image", "shape": [h, w, 3],
                                        "names": ["height", "width", "channels"]}
     return f

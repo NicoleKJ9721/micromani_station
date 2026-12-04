@@ -11,6 +11,47 @@ export interface ArmConfig {
   soft_max: number[];
 }
 
+export interface CameraInfo {
+  connected: boolean;                        // sides.yaml 里 device 非空
+  device: string;
+  width: number;
+  height: number;
+  fps: number;
+  record: boolean;
+}
+
+export interface CameraState extends Fresh {
+  key: string;
+  device: string;
+  online: boolean;
+  record: boolean;
+  width: number;
+  height: number;
+  fps_target: number;
+  fps: number;
+  frame_age_s: number;
+  frames: number;
+  reconnects: number;
+  error: string;
+}
+
+export interface ForceStatus extends Fresh {
+  side: string;
+  port: string;
+  connected: boolean;
+  sample_hz: number;
+  sample_age_s: number;
+  valid_frames: number;
+  crc_errors: number;
+  non_finite_frames: number;
+  resync_bytes: number;
+  tare_bias: number[];
+  tared: number[];
+  tare_active: boolean;
+  tare_message: string;
+  error: string;
+}
+
 export interface StationConfig {
   contract: string;
   operator_to_hw: Record<OperatorSide, HwSide>;
@@ -21,6 +62,7 @@ export interface StationConfig {
   following_error_limit: number[] | null;   // 物理轴序，与 safety_supervisor 一致
   force_warn: number[];                      // Fx Fy Fz（mN）Mx My Mz（mN·m）报警阈值，按通道比较绝对值
   cameras: string[];
+  camera_info: Record<string, CameraInfo>;
   recording_available: boolean;
 }
 
@@ -128,6 +170,8 @@ export interface Snapshot {
   teleop: TeleopState | null;
   xr: XrState | null;
   recorder?: RecorderState | null;
+  cameras?: Record<string, CameraState | null>;
+  force_status?: Record<string, ForceStatus | null>;
   events: StationEvent[];
 }
 

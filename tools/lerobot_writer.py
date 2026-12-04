@@ -4,7 +4,8 @@ micromani_hw.recording.protocol 消息；日志写 stderr。
 
 命令（每条都回 {"ok": true, ...} 或 {"ok": false, "error": "..."}）：
   open     {root, repo_id, fps, features, app_info}   新建或续写（续写前核对 features 与录制契约一致）
-  frame    {values: {特征: [float...]}, task, images: [{key, shape}]} + 图像二进制块（uint8 HWC）
+  frame    {values: {特征: [float...]}, task, images: [{key: 特征名, ring: 帧环路径, seq: 帧序号}]}
+           图像从共享内存帧环直接读（micromani_hw.camera.ring）；该槽已被覆盖时改用环内最新帧并在回复 overrun 里列出
   save     {sidecars: {encoder_raw: [...], gripper_raw: [...]}, quality: {...}}
   discard  {}
   close    {}
@@ -22,6 +23,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hwlib"))
+from micromani_hw.camera.ring import RingReader  # noqa: E402
 from micromani_hw.recording.protocol import read_msg, write_msg  # noqa: E402
 
 
@@ -42,10 +44,16 @@ class Writer:
         self.root: Path | None = None
         self.repo_id = ""
         self.frames_in_episode = 0
+        self.rings: dict[str, RingReader] = {}
+        self.video_codec = "h264"
 
     # ---------------------------------------------------------------- 打开
     def _kw(self) -> dict:
-        return {"batch_encoding_size": 1, "streaming_encoding": True}
+        kw = {"batch_encoding_size": 1, "streaming_encoding": True}
+        if self.video_codec:
+            from lerobot.configs.video import RGBEncoderConfig  # noqa: PLC0415
+            kw["rgb_encoder"] = RGBEncoderConfig(vcodec=self.video_codec)
+        return kw
 
     def _resume(self) -> None:
         self.ds = self.LRD.resume(repo_id=self.repo_id, root=self.root, **self._kw())
@@ -54,6 +62,7 @@ class Writer:
 
     def open(self, h: dict) -> dict:
         self.root, self.repo_id = Path(h["root"]).expanduser(), h["repo_id"]
+        self.video_codec = str(h.get("app_info", {}).get("vcodec") or "h264")
         feats = {k: dict(v, shape=tuple(v["shape"])) for k, v in h["features"].items()}
         info_path = self.root / "meta" / "info.json"
         if info_path.exists():
@@ -100,15 +109,47 @@ class Writer:
         p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # ---------------------------------------------------------------- 写帧
+    def _ring(self, path: str) -> RingReader:
+        r = self.rings.get(path)
+        if r is None or r.stale():
+            if r is not None:
+                r.close()
+            r = RingReader("", Path(path))
+            self.rings[path] = r
+        return r
+
+    def _image(self, spec: dict, shape: tuple) -> tuple:
+        """返回 (图像, 是否被覆盖)。"""
+        np = self.np
+        try:
+            r = self._ring(spec["ring"])
+        except (FileNotFoundError, ValueError, OSError):
+            return np.zeros(shape, np.uint8), True
+        f = r.read(int(spec["seq"])) if spec.get("seq") else None
+        if f is not None:
+            return f.image, False
+        if spec.get("seq"):                        # 槽已被覆盖：写入跟不上，退而用最新帧
+            f = r.latest()
+            if f is not None:
+                return f.image, True
+        return np.zeros(shape, np.uint8), bool(spec.get("seq"))
+
     def frame(self, h: dict, blobs: list[bytes]) -> dict:
         np = self.np
         f = {k: np.asarray(v, dtype=np.float32) for k, v in h["values"].items()}
-        for spec, raw in zip(h.get("images", []), blobs):
-            f[spec["key"]] = np.frombuffer(raw, dtype=np.uint8).reshape(spec["shape"])
+        overrun = []
+        for spec in h.get("images", []):
+            shape = tuple(self.ds.features[spec["key"]]["shape"])
+            img, bad = self._image(spec, shape)
+            if img.shape != shape:
+                raise ValueError(f"{spec['key']} 帧尺寸 {img.shape} 与数据集 {shape} 不符（相机分辨率改过？）")
+            f[spec["key"]] = img
+            if bad:
+                overrun.append(spec["key"])
         f["task"] = h.get("task") or "dual_arm_micro_assembly"
         self.ds.add_frame(f)
         self.frames_in_episode += 1
-        return {}
+        return {"overrun": overrun} if overrun else {}
 
     def save(self, h: dict) -> dict:
         t0 = time.monotonic()

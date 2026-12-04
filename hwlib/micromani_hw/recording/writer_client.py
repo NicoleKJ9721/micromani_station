@@ -59,10 +59,9 @@ class SubprocessWriter:
         return self._call({"cmd": "open", "root": root, "repo_id": repo_id, "fps": fps, "features": features,
                            "app_info": app_info}, timeout_s=120.0)
 
-    def frame(self, values: dict[str, list[float]], task: str, images: list[tuple[str, tuple, bytes]] | None = None) -> None:
-        images = images or []
-        self._call({"cmd": "frame", "values": values, "task": task,
-                    "images": [{"key": k, "shape": list(s)} for k, s, _ in images]}, [b for _, _, b in images])
+    def frame(self, values: dict[str, list[float]], task: str, images: list[dict] | None = None) -> dict:
+        """images：[{key: 特征名, ring: 帧环路径, seq: 帧序号}]，写入进程自己从共享内存读图（图像不经管道）。"""
+        return self._call({"cmd": "frame", "values": values, "task": task, "images": images or []})
 
     def save(self, sidecars: dict, quality: dict) -> dict:
         return self._call({"cmd": "save", "sidecars": sidecars, "quality": quality}, timeout_s=300.0)

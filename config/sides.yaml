@@ -13,6 +13,7 @@ arms:
   hw_left:
     mc600: {port: /dev/micromani/mc600_hw_left, baud: 115200, codec: auto}
     pgea: {port: /dev/micromani/pgea_hw_left, baud: 115200, slave: 1}
+    hkvl: {port: /dev/micromani/hkvl_hw_left, baud: 1000000, axis_sign: [1, 1, 1, 1, 1, 1]}   # 六维力；axis_sign 待标定（B-20）
     axis_map: [0, 1, 2, 3, 4, 5]          # 语义轴 X Y Z Roll Pitch Yaw → MC600 物理轴号（待接线核对）
     axis_sign: [1, 1, 1, 1, 1, 1]
     enabled_axes: [true, true, true, true, true, true]
@@ -21,16 +22,27 @@ arms:
   hw_right:
     mc600: {port: /dev/micromani/mc600_hw_right, baud: 115200, codec: auto}
     pgea: {port: /dev/micromani/pgea_hw_right, baud: 115200, slave: 1}
+    hkvl: {port: /dev/micromani/hkvl_hw_right, baud: 1000000, axis_sign: [1, 1, 1, 1, 1, 1]}   # 六维力；axis_sign 待标定（B-20）
     axis_map: [0, 1, 2, 3, 4, 5]
     axis_sign: [1, 1, 1, 1, 1, 1]
     enabled_axes: [true, true, true, true, true, true]
     soft_min: [-25.0, -37.5, -37.5, -180.0, -70.0, -7.5]
     soft_max: [25.0, 37.5, 37.5, 180.0, 70.0, 7.5]
 
+# 相机（B-28）。device：/dev/v4l/by-id/… 或 /dev/videoN；空 = 未接入（界面显示“未接入”，也不进数据集）；
+# sim = 合成画面。record：是否写进数据集（observation.images.<key>，尺寸即这里的 width × height，同旧平台）。
+# 硬件未到：先全部留空；笔记本自带摄像头调试用 tools/sim_station.py（global 自动用 /dev/video0）。
+cameras:
+  microscope:  {device: "", width: 3840, height: 2160, fps: 30, fourcc: MJPG, record: true}
+  global:      {device: "", width: 640, height: 480, fps: 30, fourcc: MJPG, record: true}
+  wrist_left:  {device: "", width: 640, height: 480, fps: 30, fourcc: MJPG, record: true}
+  wrist_right: {device: "", width: 640, height: 480, fps: 30, fourcc: MJPG, record: true}
+
 # 各节点的额外参数（原样透传为 ROS 参数；不写则用节点默认值）
 nodes:
   mc600_node: {rate_hz: 50.0}
   pgea_node: {rate_hz: 30.0}
+  hkvl_node: {publish_hz: 200.0, lowpass_cutoff_hz: 10.0}    # 1 kHz 采样 → 10 Hz 低通 → 200 Hz 发布（同旧平台滤波参数）
   safety_supervisor:
     require_xr: true
     heartbeat_timeout_s: 0.5

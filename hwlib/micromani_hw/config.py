@@ -39,6 +39,11 @@ class ArmConfig:
     enabled_axes: list[bool]
     soft_min: list[float]
     soft_max: list[float]
+    hkvl: PortConfig | None = None          # 六维力传感器（HKVL-36A，1 Mbps 主动上传）
+    force_axis_sign: list[float] = field(default_factory=lambda: [1.0] * AXES)   # 传感器 → 语义方向（待标定 B-20）
+
+
+CAMERA_KEYS = ("microscope", "global", "wrist_left", "wrist_right")       # 与旧平台 observation.images.* 一致
 
 
 @dataclass
@@ -46,6 +51,12 @@ class StationConfig:
     operator_to_hw: dict[str, str]
     arms: dict[str, ArmConfig]
     nodes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    cameras: dict[str, Any] = field(default_factory=dict)          # key → micromani_hw.camera.source.CameraConfig
+
+    def recorded_cameras(self) -> list[Any]:
+        """进数据集的相机：已接入（device 非空）且 record 为真，顺序固定为 CAMERA_KEYS。"""
+        return [self.cameras[k] for k in CAMERA_KEYS if k in self.cameras and self.cameras[k].connected
+                and self.cameras[k].record]
 
     # -------------------------------------------------------------- 各节点参数
     def mc600_params(self, hw: str) -> dict[str, Any]:
@@ -59,6 +70,13 @@ class StationConfig:
             raise ConfigError(f"{hw} 没有配置夹爪")
         return {"side": hw, "port": a.pgea.port, "baud": a.pgea.baud, "slave": a.pgea.slave,
                 **self.nodes.get("pgea_node", {})}
+
+    def hkvl_params(self, hw: str) -> dict[str, Any]:
+        a = self.arms[hw]
+        if a.hkvl is None:
+            raise ConfigError(f"{hw} 没有配置六维力传感器")
+        return {"side": hw, "port": a.hkvl.port, "baud": a.hkvl.baud, "axis_sign": a.force_axis_sign,
+                **self.nodes.get("hkvl_node", {})}
 
     def safety_params(self) -> dict[str, Any]:
         arms = list(self.arms)
@@ -119,9 +137,17 @@ def parse(data: dict) -> StationConfig:
         bad = [i for i in range(AXES) if not lo[i] < hi[i]]
         if bad:
             raise ConfigError(f"{hw} 软限位 min 必须小于 max（轴 {bad}）")
+        hk = r.get("hkvl")
+        fsign = [1.0] * AXES
+        if hk:
+            fsign = _vec(hk, "axis_sign", f"{hw}.hkvl", float) if "axis_sign" in hk else fsign
+            if any(x not in (1.0, -1.0) for x in fsign):
+                raise ConfigError(f"{hw}.hkvl.axis_sign 只能是 ±1：{fsign}")
+            hk = {"baud": 1_000_000, **hk}
         arms[hw] = ArmConfig(hw, _port(r.get("mc600"), f"{hw}.mc600"),
                              _port(r["pgea"], f"{hw}.pgea") if r.get("pgea") else None,
-                             axis_map, sign, _vec(r, "enabled_axes", hw, bool), lo, hi)
+                             axis_map, sign, _vec(r, "enabled_axes", hw, bool), lo, hi,
+                             _port(hk, f"{hw}.hkvl") if hk else None, fsign)
     op = data.get("operator_to_hw") or {}
     if not set(op) <= set(OPERATOR_SIDES):
         raise ConfigError("operator_to_hw 只能有 left / right")
@@ -134,7 +160,30 @@ def parse(data: dict) -> StationConfig:
     nodes = data.get("nodes") or {}
     if not isinstance(nodes, dict):
         raise ConfigError("nodes 必须是映射")
-    return StationConfig({o: op.get(o, "") or "" for o in OPERATOR_SIDES}, arms, nodes)
+    return StationConfig({o: op.get(o, "") or "" for o in OPERATOR_SIDES}, arms, nodes, _cameras(data.get("cameras")))
+
+
+def _cameras(raw: Any) -> dict[str, Any]:
+    from micromani_hw.camera.source import CameraConfig      # noqa: PLC0415
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not set(raw) <= set(CAMERA_KEYS):
+        raise ConfigError(f"cameras 只能包含 {CAMERA_KEYS}")
+    out = {}
+    for k in CAMERA_KEYS:
+        if k not in raw:
+            continue
+        r = raw[k] or {}
+        try:
+            c = CameraConfig(key=k, device=str(r.get("device", "") or ""), width=int(r["width"]), height=int(r["height"]),
+                             fps=float(r.get("fps", 30.0)), fourcc=str(r.get("fourcc", "MJPG") or ""),
+                             record=bool(r.get("record", True)), ring_slots=int(r.get("ring_slots", 0)))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ConfigError(f"cameras.{k} 配置有误：{exc}") from exc
+        if c.width <= 0 or c.height <= 0 or c.fps <= 0:
+            raise ConfigError(f"cameras.{k} 尺寸 / 帧率必须为正")
+        out[k] = c
+    return out
 
 
 def load(path: str | Path) -> StationConfig:

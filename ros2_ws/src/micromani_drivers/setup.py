@@ -24,5 +24,7 @@ setup(
                                      "pico_bridge = micromani_drivers.pico_bridge_node:main",
                                      "web_gateway = micromani_drivers.web_gateway_node:main",
                                      "force_sim = micromani_drivers.force_sim_node:main",
-                                     "recorder = micromani_drivers.recorder_node:main"]},
+                                     "recorder = micromani_drivers.recorder_node:main",
+                                     "camera_node = micromani_drivers.camera_node:main",
+                                     "hkvl_node = micromani_drivers.hkvl_node:main"]},
 )

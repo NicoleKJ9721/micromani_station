@@ -17,6 +17,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TeleopStatus.msg"
   "msg/SafetyStatus.msg"
   "msg/RecorderStatus.msg"
+  "msg/CameraStatus.msg"
+  "msg/ForceStatus.msg"
   "srv/SetDataset.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )

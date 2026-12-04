@@ -64,8 +64,10 @@ class FakeWriter:
         self.opened = (root, repo_id, fps, features, app_info)
         return {"episodes": 3, "frames": 900}
 
-    def frame(self, values, task):
+    def frame(self, values, task, images=None):
         self.frames.append((values, task))
+        self.images = getattr(self, "images", []) + [images]
+        return {}
 
     def save(self, sidecars, quality):
         self.saved.append((sidecars, quality))
@@ -168,3 +170,31 @@ def test_alignment_exception_when_source_missing():
     core.on_recording_state(False, 0.6)
     assert core.k == 11 and core.exceptions.get("arm", 0) > 0                   # 回退到最近旧样本并计数
     assert w.frames[-1][0]["observation.state"][0] == pytest.approx(1200.0)
+
+
+def test_images_are_picked_from_rings(tmp_path):
+    import numpy as np
+    from micromani_hw.camera.ring import RingWriter
+    from micromani_hw.recording.images import CameraRings
+    station = load(ROOT / "config" / "sides.yaml")
+    w = FakeWriter()
+    ring = RingWriter("global", 8, 6, 3, slots=64, path=tmp_path / "global")
+    core = RecorderCore(station, RecorderConfig(cameras=(("global", 8, 6),)), lambda: w, clock=lambda: 0.0,
+                        rings=CameraRings(["global"], path_of=lambda k: tmp_path / k))
+    assert core.features()["observation.images.global"]["shape"] == [6, 8, 3]
+    assert core.app_info()["cameras"]["global"]["feature"] == "observation.images.global"
+    core.set_dataset("/data", "ds", "")
+    feed(core, 0.0, 0.5)
+    core.on_recording_state(True, 0.5)
+    assert core.state == IDLE and "相机无画面" in core.message           # 相机没出图：拒绝开始
+    for i in range(1, 26):                                              # 30 Hz 相机，t = 0.5 + i/30（到 1.33 s 为止）
+        ring.write(np.full((6, 8, 3), i, np.uint8), 0.5 + i / 30, 0.0)
+    core.on_recording_state(True, 0.56)
+    assert core.state == RECORDING
+    feed(core, 0.5, 2.0)
+    core.on_recording_state(False, 1.5)
+    refs = [im[0] for im in w.images]
+    assert all(r["key"] == "observation.images.global" for r in refs)
+    assert refs[0]["seq"] == 2 and refs[10]["seq"] == 12                 # t_k = 0.56 + k/30 → 最近帧 i = k + 2（偏差 0.007 s）
+    assert core.exceptions.get("camera", 0) > 0                         # 1.33 s 之后相机没新帧 → 回退计数
+    ring.unlink()

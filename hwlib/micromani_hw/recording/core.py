@@ -28,14 +28,16 @@ class RecorderConfig:
     stale_s: float = 1.0                        # 回退样本最多早于帧时刻这么久
     action_stale_s: float = 1.0                 # 同旧平台 ACTION_STALE_S
     use_videos: bool = True
-    cameras: tuple[str, ...] = ()
+    cameras: tuple[tuple[str, int, int], ...] = ()   # (相机名, 宽, 高)，顺序即特征顺序
+    camera_skew_s: float = 0.035                # 旧平台 SOURCE_MAX_SKEW camera
+    video_codec: str = "h264"                   # 同旧平台 APPSTATION_LEROBOT_VCODEC 默认；4K 显微可改 h264_nvenc
     record_force: bool = True
     force_warn_n: tuple[float, ...] = (2.0, 2.0, 3.0, 0.02, 0.02, 0.02)
 
 
 class Writer(Protocol):
     def open(self, root: str, repo_id: str, fps: int, features: dict, app_info: dict) -> dict: ...
-    def frame(self, values: dict[str, list[float]], task: str) -> None: ...
+    def frame(self, values: dict[str, list[float]], task: str, images: list[dict] | None = None) -> dict: ...
     def save(self, sidecars: dict[str, list[dict]], quality: dict) -> dict: ...
     def discard(self) -> None: ...
     def close(self) -> None: ...
@@ -63,8 +65,12 @@ def _f(v: Any) -> float:
 
 class RecorderCore:
     def __init__(self, station: StationConfig, cfg: RecorderConfig, writer_factory: Callable[[], Writer],
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, rings: Any = None) -> None:
         self.station, self.cfg, self._factory, self._clock = station, cfg, writer_factory, clock
+        if rings is None and cfg.cameras:
+            from micromani_hw.recording.images import CameraRings      # noqa: PLC0415
+            rings = CameraRings([c[0] for c in cfg.cameras])
+        self.rings = rings
         self.hw_of = {op: hw for op, hw in station.operator_to_hw.items() if hw}
         self.side_of = {hw: op for op, hw in self.hw_of.items()}
         self.buf: dict[str, TimedBuffer] = {}
@@ -89,13 +95,18 @@ class RecorderCore:
         return _clean({
             "name": self.dataset, "status": "local", "format": "lerobot-v3-native",
             "dataContract": C.contract_metadata(), "recordingFormat": C.recording_format_metadata(),
-            "codebase_version": C.CODEBASE_VERSION, "useVideos": self.cfg.use_videos,
+            "codebase_version": C.CODEBASE_VERSION, "useVideos": self.cfg.use_videos, "vcodec": self.cfg.video_codec,
+            "cameras": {k: {"width": w, "height": h, "feature": C.CAMERA_FEATURE_KEYS[k],
+                            **({"device": self.station.cameras[k].device, "captureFps": self.station.cameras[k].fps}
+                               if k in self.station.cameras else {})} for k, w, h in self.cfg.cameras},
             "recording": {
                 "fps": self.cfg.fps, "recordForce": self.cfg.record_force,
                 "forceFields": "measured" if self.cfg.record_force else "zero_filled_record_force_disabled",
                 "alignment": ("host monotonic receive times; frames align at episode_start + frame_index / fps; "
                               "nearest sample within maxSkewMs, else latest earlier sample (counted as alignment exception)"),
-                "alignmentDelayMs": self.cfg.alignment_delay_s * 1000, "maxSkewMs": {k: v * 1000 for k, v in self.cfg.max_skew_s.items()},
+                "alignmentDelayMs": self.cfg.alignment_delay_s * 1000,
+                "maxSkewMs": {**{k: v * 1000 for k, v in self.cfg.max_skew_s.items()}, "camera": self.cfg.camera_skew_s * 1000},
+                "images": "shared-memory frame rings (host monotonic capture time), RGB uint8",
                 "actionSource": "teleop ArmTarget / GripperCommand at or before frame time (stale ≤ 1 s), else observation",
             },
             "hardware": {"platform": "micromani_station (ROS 2 Humble)", "motion": {"controller": "MC600 ×2", "arms": arms},
@@ -198,6 +209,10 @@ class RecorderCore:
             if self.writer is None:
                 self.message = "未设置数据集，本次录制不会写入（请先在录制条设置数据集）"
                 return
+            bad = self.rings.problems(1.0, now) if self.rings is not None else []
+            if bad:
+                self.message = f"相机无画面：{'、'.join(bad)}，本次录制未写入（停止录制后检查相机）"
+                return
             self._reset_episode()
             self.t0, self.started_wall = now, time.time()
             self.state, self.message = RECORDING, "录制中"
@@ -222,10 +237,13 @@ class RecorderCore:
             if tk + self.cfg.alignment_delay_s > now or (self.t_stop is not None and tk > self.t_stop):
                 break
             try:
-                self.writer.frame(self.assemble(tk), self.task or C.ROBOT_TYPE)
+                values, images = self.assemble(tk), self.pick_images(tk)
+                r = self.writer.frame(values, self.task or C.ROBOT_TYPE, images or None) or {}
             except Exception as exc:  # noqa: BLE001
                 self.state, self.message = ERROR, f"写入进程异常：{exc}"
                 return n
+            for feat in r.get("overrun", []):          # 写入进程读帧时该槽已被覆盖（写入跟不上），用了最新帧
+                self.exceptions["camera_overrun"] = self.exceptions.get("camera_overrun", 0) + 1
             self.k += 1
             n += 1
             if not final and n >= self.cfg.fps:        # 单次最多补 1 s，避免长时间阻塞回调
@@ -307,6 +325,15 @@ class RecorderCore:
                 "observation.force_left": force["left"], "observation.force_right": force["right"],
                 "observation.gripper_current_raw": cur_raw, "observation.gripper_current_valid": cur_valid}
 
+    def pick_images(self, t: float) -> list[dict]:
+        out = []
+        for key, _, _ in self.cfg.cameras:
+            ref = self.rings.pick(key, t, self.cfg.camera_skew_s, self.cfg.stale_s)
+            if ref.fallback:
+                self.exceptions["camera"] = self.exceptions.get("camera", 0) + 1
+            out.append(ref.wire(C.CAMERA_FEATURE_KEYS[key]))
+        return out
+
     # ------------------------------------------------------------------ 状态 / 质检
     def quality(self) -> dict:
         return {"frames": self.k, "durationS": round(self.k / self.cfg.fps, 3), "fps": self.cfg.fps,
@@ -314,6 +341,9 @@ class RecorderCore:
                 "maxForceN": {k: round(v, 4) for k, v in self.max_force.items()},
                 "sidecarRows": {k: len(v) for k, v in self.side_rows.items()},
                 "startedAt": self.started_wall, "task": self.task}
+
+    def camera_problems(self) -> list[str]:
+        return self.rings.problems(1.0) if self.rings is not None else []
 
     def status(self, now: float | None = None) -> dict:
         now = self._clock() if now is None else now

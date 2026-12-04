@@ -137,6 +137,7 @@ h2, h3 { margin: 0; }
 .cam-big { border-color: var(--pri); cursor: default; }
 .cam-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--mut); font-size: 12px;
   background: repeating-linear-gradient(45deg, transparent 0 12px, rgba(255,255,255,.02) 12px 24px); }
+.cam-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #0b0f13; }
 .cam-ov { position: absolute; left: 8px; top: 8px; display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 6px; background: rgba(10,14,18,.7); color: #e8eef4; font-size: 11px; }
 
 /* 曲线 */

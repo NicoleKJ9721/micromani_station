@@ -125,10 +125,65 @@ def test_refuses_resume_with_different_features(tmp_path):
     assert core.save()[0]
     core.close()
     station = load(ROOT / "config" / "sides.yaml")
-    other = RecorderCore(station, RecorderConfig(cameras=("global",)),
+    other = RecorderCore(station, RecorderConfig(cameras=(("global", 640, 480),)),
                          lambda: SubprocessWriter(str(PY), str(SCRIPT), str(tmp_path / "w2.log")))
     ok, msg = other.set_dataset(str(root), "a", "")
     assert not ok and "不一致" in msg
     other.close()
     with pytest.raises(WriterError):
         SubprocessWriter(str(tmp_path / "nope" / "python"), str(SCRIPT), str(tmp_path / "w3.log"))
+
+
+def test_camera_frames_from_ring(tmp_path):
+    """图像从共享内存帧环读进 LeRobot 视频特征（帧亮度随帧号递增，读回后单调）。"""
+    import numpy as np
+    from micromani_hw.camera.ring import RingWriter
+    from micromani_hw.recording.images import CameraRings
+    ring = RingWriter("global", 64, 48, 3, slots=64, path=tmp_path / "global")
+    station = load(ROOT / "config" / "sides.yaml")
+    core = RecorderCore(station, RecorderConfig(cameras=(("global", 64, 48),)),
+                        lambda: SubprocessWriter(str(PY), str(SCRIPT), str(tmp_path / "w.log")), clock=lambda: 0.0,
+                        rings=CameraRings(["global"], path_of=lambda k: tmp_path / k))
+    ok, msg = core.set_dataset(str(tmp_path / "ds"), "cam", "相机")
+    assert ok, msg
+    n = 0
+
+    def cam_until(t_end):
+        nonlocal n
+        while 5.0 + n / 30 <= t_end:
+            ring.write(np.full((48, 64, 3), min(250, 20 + n * 4), np.uint8), 5.0 + n / 30, 0.0)
+            n += 1
+
+    cam_until(5.0)
+    feed(core, 4.8, 5.0)
+    core.on_recording_state(True, 5.0)
+    assert core.state == "RECORDING", core.message
+    t = 5.0
+    while t < 6.5:
+        cam_until(t + 0.25)
+        feed(core, t, t + 0.25)
+        t += 0.25
+        core.tick(t)
+    core.on_recording_state(False, 6.5)
+    frames = core.k
+    assert core.exceptions == {}, core.exceptions
+    ok, msg = core.save()
+    assert ok, msg
+    core.close()
+    ring.unlink()
+    check = r"""
+import json, sys
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+ds = LeRobotDataset("local/cam", root=sys.argv[1])
+im = [ds[i]["observation.images.global"] for i in (0, 10, 30)]
+print(json.dumps({"frames": len(ds), "shape": list(im[0].shape), "means": [float(x.mean()) for x in im],
+                  "dtype": ds.features["observation.images.global"]["dtype"]}))
+"""
+    out = subprocess.run([str(PY), "-c", check, str(tmp_path / "ds" / "cam")], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    r = json.loads(out.stdout.strip().splitlines()[-1])
+    assert r["frames"] == frames and r["shape"] == [3, 48, 64] and r["dtype"] == "video"
+    m = r["means"]
+    assert abs(m[0] - 20 / 255) < 0.03 and abs(m[1] - 60 / 255) < 0.03 and abs(m[2] - 140 / 255) < 0.03, m
+    app = json.loads((tmp_path / "ds" / "cam" / "meta" / "appstation_info.json").read_text(encoding="utf-8"))
+    assert app["cameras"]["global"]["width"] == 64 and app["vcodec"] == "h264"

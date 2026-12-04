@@ -51,6 +51,13 @@ export function HandCard({ side, station, snap, act, busy }: {
   const armText = !arm ? "无数据" : !fresh(arm) ? "数据过期" : !arm.online ? "离线" : arm.fault_code ? `故障 0x${arm.fault_code.toString(16)}` : `在线 ${arm.loop_rate_hz.toFixed(0)} Hz`;
 
   const fv = fresh(force) ? force!.values : null;
+  const fs = snap?.force_status?.[hw];
+  const fsLive = !!fs && fs.age_s < 2;
+  const [fsLv, fsText]: [Level, string] = !fsLive ? (fv ? ["ok", "模拟"] : ["none", "未接入"])
+    : !fs!.connected ? ["error", fs!.error ? `断开 · ${fs!.error}` : "断流"]
+    : fs!.sample_hz < 900 ? ["warn", `${fs!.sample_hz.toFixed(0)} Hz（标称 1000）`]
+    : ["ok", `${fs!.sample_hz.toFixed(0)} Hz · CRC 错 ${fs!.crc_errors}`];
+  const tarePath = `force/${hw}/tare`;
   const fLv = FORCE_NAMES.map((_, i) => forceLevel(fv?.[i], station.force_warn[i]));
   const fOver = forceOver(fv ?? undefined, station.force_warn);
 
@@ -96,7 +103,8 @@ export function HandCard({ side, station, snap, act, busy }: {
         ))}
       </div>
 
-      <div className="sec-h"><span>六维力（橙线 = 报警阈值）</span>
+      <div className="sec-h"><span>六维力（橙线 = 报警阈值）
+        <span className={`t-${lv(fsLv)}`} title={fs?.tare_message || ""}> · <Dot level={fsLv} /> {fsText}</span></span>
         <span className={`t-${lv(fOver ? "error" : fv ? "ok" : "none")}`}>
           {!fv ? "未接入" : fOver ? `${FORCE_NAMES.filter((_, i) => fLv[i] === "error").join(" ")} 超限` : "均在阈值内"}</span></div>
       <div className="forces">
@@ -129,6 +137,9 @@ export function HandCard({ side, station, snap, act, busy }: {
       <div className="hand-actions">
         {gbtn("initialize", "初始化")}{gbtn("enable", "使能")}{gbtn("disable", "断使能", true)}{gbtn("clear_error", "清错")}
         <span className="sp" />
+        <button className="mini" disabled={!fsLive || !fs!.connected || fs!.tare_active || busy(tarePath)}
+          title="六维力去皮：传感器须静止、不受力（约 0.5 s）"
+          onClick={() => act(tarePath, `${HW_LABEL[hw]} 六维力去皮`)}>{busy(tarePath) ? "去皮中…" : "力去皮"}</button>
         <button className="mini" disabled={!armLive || busy(`arm/${hw}/stop`)} onClick={() => act(`arm/${hw}/stop`, `${HW_LABEL[hw]} 滑台停止`)}>滑台停止</button>
       </div>
     </section>
@@ -136,18 +147,41 @@ export function HandCard({ side, station, snap, act, busy }: {
 }
 
 // ------------------------------------------------------------------ 相机墙
-export function CameraWall({ station }: { station: StationConfig }) {
+/** 相机状态：未接入（灰）/ 断流（红）/ 帧率偏低（黄）/ 正常（绿）。 */
+export function cameraLevel(station: StationConfig, snap: Snapshot | null, key: string): [Level, string] {
+  const info = station.camera_info?.[key];
+  if (!info?.connected) return ["none", "未接入"];
+  const c = snap?.cameras?.[key];
+  if (!c || c.age_s > 2) return ["error", "相机节点无状态"];
+  if (!c.online) return ["error", c.error ? `断流 · ${c.error}` : "断流"];
+  if (c.fps < 0.9 * c.fps_target) return ["warn", `${c.fps.toFixed(1)} fps（目标 ${c.fps_target}）`];
+  return ["ok", `${c.width}×${c.height} · ${c.fps.toFixed(1)} fps`];
+}
+
+function CamImage({ name, width, on }: { name: string; width: number; on: boolean }) {
+  const [gen, setGen] = useState(0);                 // 流断了（相机重连、网关重启）就换个 URL 重连
+  useEffect(() => { if (on) setGen((g) => g + 1); }, [on]);
+  if (!on) return null;
+  return <img className="cam-img" src={`/api/camera/${name}/mjpeg?w=${width}&g=${gen}`} alt=""
+    onError={() => window.setTimeout(() => setGen((g) => g + 1), 1500)} />;
+}
+
+export function CameraWall({ station, snap }: { station: StationConfig; snap: Snapshot | null }) {
   const [order, setOrder] = useState<string[]>(station.cameras);
   useEffect(() => setOrder(station.cameras), [station.cameras]);
   const [big, ...small] = order;
   const swap = (name: string) => setOrder([name, ...order.filter((n) => n !== name)]);
-  const tile = (name: string, isBig: boolean) => (
-    <div key={name} className={`cam ${isBig ? "cam-big" : ""}`} onClick={() => !isBig && swap(name)} title={isBig ? "" : "点击切换到大画面"}>
-      {/* 相机节点（B-28）接入后这里换成 /api/camera/<name>/mjpeg 预览流 */}
-      <div className="cam-empty">{CAM_LABEL[name] ?? name} · 相机节点未接入</div>
-      <span className="cam-ov"><Dot level="none" />{CAM_LABEL[name] ?? name} · 未接入</span>
-    </div>
-  );
+  const tile = (name: string, isBig: boolean) => {
+    const [lv, text] = cameraLevel(station, snap, name);
+    const on = lv === "ok" || lv === "warn";
+    return (
+      <div key={name} className={`cam ${isBig ? "cam-big" : ""}`} onClick={() => !isBig && swap(name)} title={isBig ? "" : "点击切换到大画面"}>
+        {!on && <div className="cam-empty">{CAM_LABEL[name] ?? name} · {text}</div>}
+        <CamImage name={name} width={isBig ? 1280 : 480} on={on} />
+        <span className="cam-ov"><Dot level={lv} />{CAM_LABEL[name] ?? name}{on ? ` · ${text}` : ""}</span>
+      </div>
+    );
+  };
   return (
     <div className="cams">
       {big && tile(big, true)}
@@ -227,10 +261,13 @@ export function RecordBar({ snap, station, alarms, act, busy }: {
   const active = recording || pending;
   const fpsCls = !rec || !recording ? "" : rec.measured_fps >= 29 ? "t-ok" : rec.measured_fps >= 27 ? "t-warn" : "t-err";
 
+  const camBad = station.cameras.filter((k) => station.camera_info?.[k]?.connected && station.camera_info[k].record
+    && cameraLevel(station, snap, k)[0] === "error");
   const available = station.recording_available && !!rec;
   const ready = available && rec!.writer_ready && rs === REC.IDLE;
   const why = !station.recording_available ? "录制节点未启动（需要 .venv-lerobot）" : !rec ? "录制节点无响应"
-    : !rec.writer_ready ? "先设置数据集" : rs !== REC.IDLE ? "上一条片段尚未保存或丢弃" : st !== S.TELEOP ? "先进入遥操作" : "";
+    : !rec.writer_ready ? "先设置数据集" : rs !== REC.IDLE ? "上一条片段尚未保存或丢弃"
+    : camBad.length ? `相机无画面：${camBad.map((k) => CAM_LABEL[k] ?? k).join("、")}` : st !== S.TELEOP ? "先进入遥操作" : "";
   const label = recording ? "录制中" : pending ? "待保存" : rs === REC.ERROR ? "录制异常" : "未在录制";
 
   return (
@@ -266,7 +303,7 @@ export function RecordBar({ snap, station, alarms, act, busy }: {
                 <button className="btn" disabled={busy("recorder/save") || busy("recorder/discard")}
                   onClick={() => { if (window.confirm(`丢弃这条 ${rec!.frames} 帧的片段？`)) act("recorder/discard", "丢弃片段"); }}>✕ 丢弃</button>
               </>
-            : <button className="btn btn-primary" disabled={!ready || st !== S.TELEOP || busy("safety/start_recording")} title={why}
+            : <button className="btn btn-primary" disabled={!ready || camBad.length > 0 || st !== S.TELEOP || busy("safety/start_recording")} title={why}
                 onClick={() => act("safety/start_recording", "开始录制")}>● 开始录制</button>}
       </div>
     </footer>

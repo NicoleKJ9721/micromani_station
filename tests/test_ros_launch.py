@@ -52,11 +52,41 @@ def web_checks(port: int, spin) -> None:
     assert snap["arms"]["hw_left"]["online"] and len(snap["arms"]["hw_left"]["cmd_pos"]) == 6
     assert snap["xr"]["connected"] and snap["teleop"] is not None and len(snap["teleop"]["blocker"]) == 2
     deadline = time.monotonic() + 5
-    while not all(snap["force"].values()):                  # 六维力模拟（mN / mN·m）
+    while not all(snap["force"].values()):                  # 六维力：HKVL pty 模拟 → hkvl_node（mN / mN·m）
         assert time.monotonic() < deadline, snap["force"]
         time.sleep(0.1)
         snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
     assert all(len(f["values"]) == 6 and f["age_s"] < 1.0 for f in snap["force"].values())
+    deadline = time.monotonic() + 5
+    while not all((snap.get("force_status") or {}).values()):
+        assert time.monotonic() < deadline, snap.get("force_status")
+        time.sleep(0.1)
+        snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
+    fs = snap["force_status"]["hw_left"]
+    assert fs["connected"] and 800 < fs["sample_hz"] < 1200 and fs["crc_errors"] == 0, fs
+    assert 1400 < snap["force"]["hw_left"]["values"][2] < 2100              # 未去皮：Fz ≈ 偏置 2.1 N − 0.4 N
+    r = httpx.post(f"{base}/api/force/hw_left/tare", timeout=10).json()
+    assert r["success"], r
+    time.sleep(0.6)
+    snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
+    assert abs(snap["force_status"]["hw_left"]["tare_bias"][2] - 1.7) < 0.3
+    assert abs(snap["force"]["hw_left"]["values"][2]) < 200                  # 去皮后 Fz 回到零附近（mN）
+    deadline = time.monotonic() + 5
+    while not (snap.get("cameras", {}).get("global") or {}).get("online"):       # 合成相机（共享内存帧环）
+        assert time.monotonic() < deadline, snap.get("cameras")
+        time.sleep(0.1)
+        snap = httpx.get(f"{base}/api/snapshot", timeout=1).json()
+    cam = snap["cameras"]["global"]
+    assert cam["width"] == 160 and cam["fps"] > 20 and list(snap["cameras"]) == ["global"]
+    r = httpx.get(f"{base}/api/camera/global/snapshot.jpg?w=80", timeout=2)
+    assert r.status_code == 200 and r.content[:2] == b"\xff\xd8"
+    with httpx.stream("GET", f"{base}/api/camera/global/mjpeg?w=80", timeout=3) as st:   # 预览流：读到两帧即可
+        buf = b""
+        for chunk in st.iter_bytes():
+            buf += chunk
+            if buf.count(b"--frame") >= 2:
+                break
+    assert buf.count(b"\xff\xd8") >= 1
     assert "<div id=\"root\">" in httpx.get(f"{base}/", timeout=2).text            # 前端页面（web/dist）
     assert httpx.get(f"{base}/api/config", timeout=2).json()["operator_to_hw"]["left"] == "hw_right"
     with connect(f"ws://127.0.0.1:{port}/ws", open_timeout=3) as ws:
@@ -112,6 +142,9 @@ def recorder_checks(port: int, ds_root: Path) -> None:
     info = json.loads((ds_root / "smoke" / "meta" / "info.json").read_text(encoding="utf-8"))
     assert info["total_episodes"] == 1 and info["total_frames"] == frames and info["fps"] == 30
     assert info["features"]["observation.state"]["names"][0] == "left_x_um"
+    assert info["features"]["observation.images.global"]["shape"] == [120, 160, 3]
+    assert info["features"]["observation.images.global"]["dtype"] == "video"
+    assert "observation.images.microscope" not in info["features"]                 # 未接入的相机不进数据集
     assert (ds_root / "smoke" / "encoder_raw" / "episode_000000.parquet").is_file()
     app = json.loads((ds_root / "smoke" / "meta" / "appstation_info.json").read_text(encoding="utf-8"))
     assert app["episodeQuality"][0]["frames"] == frames and app["dataContract"]["version"].endswith(".v2")
@@ -142,11 +175,16 @@ def test_station_launch_brings_up_everything(tmp_path):
     for hw in ("hw_left", "hw_right"):
         sims[f"mc600_{hw}"] = start_sim("mc600")
         sims[f"pgea_{hw}"] = start_sim("pgea")
+        sims[f"hkvl_{hw}"] = start_sim("hkvl", "--seed", "1" if hw == "hw_left" else "2")
     cfg = yaml.safe_load((ROOT / "config" / "sides.yaml").read_text(encoding="utf-8"))
     for hw in ("hw_left", "hw_right"):
         cfg["arms"][hw]["mc600"].update(port=sims[f"mc600_{hw}"][1], codec="m4")
         cfg["arms"][hw]["pgea"]["port"] = sims[f"pgea_{hw}"][1]
+        cfg["arms"][hw]["hkvl"]["port"] = sims[f"hkvl_{hw}"][1]
     cfg["nodes"]["pico_bridge"]["sdk_module"] = "micromani_hw.xr_sim"     # 无头显：假 SDK
+    for key in cfg["cameras"]:                                            # 相机：只接 global（合成画面，小尺寸）
+        cfg["cameras"][key]["device"] = ""
+    cfg["cameras"]["global"].update(device="sim", width=160, height=120)
     ds_root = tmp_path / "datasets"
     cfg["nodes"].setdefault("recorder", {})["dataset_root"] = str(ds_root)
     with_recorder = (ROOT / ".venv-lerobot" / "bin" / "python").exists()
@@ -159,7 +197,7 @@ def test_station_launch_brings_up_everything(tmp_path):
     cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
 
     env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")  # 节点用 venv 的 python
-    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}", "force_sim:=true"],
+    launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               start_new_session=True)
     rclpy.init()

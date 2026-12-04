@@ -119,3 +119,28 @@ def test_recorder_routes(rig):
     assert client.post("/api/recorder/delete_all").status_code == 404
     assert client.post("/api/recorder/dataset", json={"name": ""}).status_code == 422
     assert [e["text"] for e in events.items()][-2:] == ["保存片段：好", "丢弃片段：好"]
+
+
+def test_camera_routes(tmp_path):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from micromani_hw.camera.ring import RingWriter
+    from micromani_hw.web.gateway import Previewer
+    station = web_config(load(ROOT / "config" / "sides.yaml"))
+    assert station["camera_info"]["microscope"]["width"] == 3840 and not station["camera_info"]["global"]["connected"]
+    client = TestClient(create_app(FakeBackend(), station, EventLog(), None, previewer=Previewer(lambda k: tmp_path / k)))
+    assert client.get("/api/camera/global/snapshot.jpg").status_code == 503
+    assert client.get("/api/camera/side/snapshot.jpg").status_code == 404
+    w = RingWriter("global", 64, 48, 3, slots=4, path=tmp_path / "global")
+    w.write(np.zeros((48, 64, 3), np.uint8), 1.0, 1.0)
+    r = client.get("/api/camera/global/snapshot.jpg?w=32")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    w.unlink()
+
+
+def test_force_tare_route(rig):
+    client, backend, _ = rig
+    assert client.post("/api/force/hw_left/tare").json()["success"]
+    assert backend.calls[-1] == ("/hw_left/force/tare", 8.0)
+    assert client.post("/api/force/hw_left/zero_all").status_code == 404
+    assert client.post("/api/force/hw_x/tare").status_code == 404

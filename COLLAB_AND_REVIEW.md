@@ -293,8 +293,8 @@ micromani_station/
 | `B-20` | **P1（真机）** | `teleop_mapper` | 待真机标定：PICO 世界系 → 各臂语义系旋转矩阵、三档增益、软限位（新机构）、One Euro 参数、偏转台阈值；`pico_bridge` 真机联调（M2）。 | `OPEN`（待硬件） |
 | `B-26` | **P1（M5）** | `web_gateway` & `web/` | Web 界面第一版：网关只调白名单 `std_srvs/Trigger`（/safety/*、/<hw>/gripper/{initialize,enable,disable,clear_error}、/<hw>/arm/stop），不直接发运动指令；10 Hz WebSocket 快照（NaN→null）；事件日志；`TeleopStatus` 增加 `gripper_synced[2]`、`blocker[2]`；launch 默认起网关并把仓库 .venv site-packages 加入节点 PYTHONPATH。 | `FIXED`（Round 13，未复评） |
 | `B-27` | **P1（M4）** | `recorder` & `lerobot_writer` | 录制链路：旧契约特征 + 两进程（ROS 3.10 组帧 / Python 3.12 LeRobot 写入）+ 旁路文件 + episode 服务。 | `DONE`（Round 15；相机图像随 B-28 接入） |
-| `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `OPEN`（规划，第 2 项） |
-| `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `OPEN`（规划，第 3 项） |
+| `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `DONE`（Round 16；真机到后填设备路径并验证）|
+| `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `DONE`（Round 16；真机到后填设备路径并验证）|
 | `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 回零 / 探底向导。 | `OPEN`（规划，第 4 项） |
 | `B-31` | **P2（M5）** | web & 各节点参数 | 在线参数配置与 overrides.yaml 持久化。 | `OPEN`（规划，第 5 项） |
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃已完成；数据集页与质检待做） |
@@ -1042,3 +1042,26 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **测试**：`test_recording.py`（契约与旧平台一致、协议、时间缓冲、单位与侧序换算、episode 状态机、对齐异常回退、旁路行）；`test_lerobot_writer.py`（真实 LeRobot 写入：录 3 条 + 丢 1 条 + 关闭后续写，用 `LeRobotDataset` 读回核对条数 / 帧数 / 特征名 / 数值 / task，旁路 parquet、质检记录；特征不一致拒绝续写）；`test_ros_launch.py` 增加整套 launch 下经网关设数据集 → 遥操作 → 录约 2 s → 待保存 → 保存，校验落盘 info.json / 旁路 / appstation_info。全量 **201 passed**。
 
 **遗留**：相机图像（B-28）接入后 `frame` 带图像块；4K 显微 30 Hz 原图走管道约 750 MB/s，B-28 需先定显微录制分辨率（或改共享内存）。数据集页（浏览 / 回放 / 质检，B-32）待做。
+
+### [2026-12-04] `[Opus 5.5]` Round 16：B-28 相机 + B-29 HKVL 六维力——未等复评
+
+（kj-ubuntu 离线约 6 小时，期间两项都在本地写完并跑了非 ROS 测试，上线后一次传上来。）
+
+**B-28 相机**
+- **图像不走 ROS 话题**：显微 4K（3840×2160×3 ≈ 25 MB/帧）30 Hz 约 750 MB/s，Python 节点经 DDS 发不动；沿用旧平台“采集进程 + 共享内存原始帧”的思路。`micromani_hw.camera.ring`：`/dev/shm/micromani_cam_<key>` 内存映射帧环（RGB uint8，槽头 seq + 主机单调时钟时刻），一个写者多个读者，seqlock 防读到写一半的帧；写者重建文件（重连 / 改分辨率）时读者按 inode 发现并重开。只依赖 numpy / mmap，Python 3.10 与 3.12 都能读。帧环名固定，**同一台机器只能跑一个站**。
+- **采集**：`camera_node` 一个节点管所有已接入的相机，每路一个线程（OpenCV V4L2，MJPG，读失败 2 s 自动重连；`device: sim` 为合成画面）；发 `/camera/<key>/status`（`CameraStatus`：在线、实测帧率、帧龄、重连次数、错误）。退出（SIGINT / SIGTERM）删除帧环文件。
+- **配置**：`sides.yaml` 新增 `cameras` 段（microscope 3840×2160、其余 640×480，同旧平台采集尺寸），`device` 为空 = 未接入（也不进数据集），建议写 `/dev/v4l/by-id/…`（与 B-14 udev 一起整理）。
+- **预览**：网关 `/api/camera/<key>/mjpeg?w=`（按需缩放、≤15 fps、同一帧同一宽度只编码一次、只在有人看时编码）与 `snapshot.jpg`；前端相机墙改为实时画面，左上角状态点（未接入灰 / 断流红 / 帧率低于 90% 黄 / 正常绿），顶栏相机状态汇总。
+- **录制**：已接入且 `record: true` 的相机进数据集（`observation.images.<key>`，video，尺寸即配置尺寸）。挑帧同滑台 / 力：|帧时刻 − t_k| ≤ 35 ms（旧平台 camera skew）取最近帧，否则回退到 ≤1 s 内的旧帧并计对齐异常；只把“环路径 + 帧序号”经管道交给 LeRobot 写入进程，由它直接读共享内存（槽已被覆盖则用最新帧并计 `camera_overrun`）。开始录制时任一路 1 s 内无新帧则拒绝本条，界面上“开始录制”同时禁用并给出原因。视频编码默认 `h264`（同旧平台），4K 显微实时编码吃力时改 `nodes.recorder.video_codec: h264_nvenc`（RTX 4070，lerobot 0.7 已支持）。
+- **演示**：`sim_station` 的 global 用本机摄像头（`/dev/video0`），其余合成画面（显微降到 1280×720）。
+
+**B-29 HKVL-36A 六维力**
+- **协议**：移植自旧平台 HAL `HkvlForceProtocol.cpp`（已真机验证）：28 字节帧 = 0x53 0x54 + 6×float32 LE + CRC-16/Modbus，1 Mbps，传感器 1 kHz 主动上传；帧头 / CRC 错丢 1 字节重同步，非有限值帧丢弃并计数。用旧平台真机抓包 fixture 验证解码与逐字节编码一致。
+- **处理链**（同旧平台）：去皮 → 方向（`axis_sign` 六轴 ±1，待 B-20 标定）→ 一阶 RC 低通 10 Hz；`/<hw>/force/wrench` 发低通值（200 Hz，只在有新帧时发），`/<hw>/force/status`（`ForceStatus`）带帧率、CRC 错误、零点、最新未滤波值、去皮结果。
+- **去皮**：两段式、样本驱动不阻塞读线程，门槛照搬旧平台：稳定窗口 200 帧（标准差 / 峰峰值门槛）→ 候选零点 → 验证窗口 200 帧（残差门槛）→ 提交；窗口跨度 <100 ms（积压数据）或 2 s 收不满（断流）都拒绝，失败保留旧零点。`/<hw>/force/tare`（Trigger），网关 `/api/force/<hw>/tare`，手卡“力去皮”按钮。
+- **配置**：每只臂 `hkvl: {port: /dev/micromani/hkvl_hw_*, baud: 1000000, axis_sign: [...]}`（udev 模板已有这两个名字）；`nodes.hkvl_node` 发布频率与截止频率。`station.launch.py` 默认起 `hkvl_node`，`force_sim:=true` 时改起模拟节点（二选一，话题相同）。
+- **演示 / 测试**：`tools/sim_serial.py hkvl`（pty，1 kHz 按墙钟补帧，含静态偏置），`sim_station` 与整套 launch 测试都改走“HKVL pty → 真实 hkvl_node”，launch 测试覆盖 1 kHz 收帧、无 CRC 错、经网关去皮后 Fz 回零。
+
+**测试**：新增 `test_camera.py`、`test_hkvl.py`；`test_recording` / `test_gateway` / `test_lerobot_writer`（相机帧经共享内存写进 LeRobot 视频再读回、亮度随帧号对应）/ `test_ros_launch`（合成相机、MJPEG、HKVL 全链路、录制带图像特征）扩充。全量 **219 passed**。
+
+**遗留**：显微 4K 实时编码（h264 vs h264_nvenc）与 HKVL 方向符号都要真机验证；相机 / HKVL 设备路径待硬件到后按 by-id 填写（B-14）。下一步 B-30（手动点动 / 回零 / 探针）。

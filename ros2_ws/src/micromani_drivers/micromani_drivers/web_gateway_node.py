@@ -2,7 +2,8 @@
 
   订阅  /safety/status、/teleop/status、/pico/state、/<hw>/arm/state、/<hw>/gripper/state、
         /<hw>/gripper/command（曲线的指令虚线）、/<hw>/force/wrench（geometry_msgs/WrenchStamped，N / N·m）、
-        /recorder/status
+        /recorder/status、/camera/<key>/status
+  读    /dev/shm/micromani_cam_<key>（相机帧环，网页预览 /api/camera/<key>/mjpeg）
   调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop、/recorder/save_episode|discard_episode（std_srvs/Trigger，白名单见 gateway.py）
         /recorder/set_dataset（micromani_msgs/SetDataset）
   服务  http://<host>:<port>/        Web 界面（web/dist）
@@ -34,9 +35,10 @@ from rosidl_runtime_py.convert import message_to_ordereddict
 from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
-from micromani_hw.web.gateway import (ARM_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
-                                      create_app, web_config)
-from micromani_msgs.msg import ArmState, GripperCommand, GripperState, RecorderStatus, SafetyStatus, TeleopStatus, XrState
+from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
+                                      Previewer, create_app, web_config)
+from micromani_msgs.msg import (ArmState, CameraStatus, ForceStatus, GripperCommand, GripperState, RecorderStatus, SafetyStatus,
+                                TeleopStatus, XrState)
 from micromani_msgs.srv import SetDataset
 
 STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
@@ -76,6 +78,7 @@ class WebGatewayNode(Node):
         self.host = self.declare_parameter("host", "0.0.0.0").value
         self.port = int(self.declare_parameter("port", 8080).value)
         push_hz = float(self.declare_parameter("push_hz", 20.0).value)
+        preview_fps = float(self.declare_parameter("preview_fps", 15.0).value)
         recording = bool(self.declare_parameter("recording_available", False).value)
         if not cfg_path.is_file():
             raise RuntimeError(f"web_gateway：找不到配置文件 {cfg_path}（参数 config）")
@@ -98,25 +101,39 @@ class WebGatewayNode(Node):
         sub(TeleopStatus, "/teleop/status", "teleop")
         sub(XrState, "/pico/state", "xr")
         self.create_subscription(RecorderStatus, "/recorder/status", self._on_recorder, latest)
+        self.cam_keys = [k for k, c in cfg.cameras.items() if c.connected]
+        for k in self.cam_keys:
+            sub(CameraStatus, f"/camera/{k}/status", f"camera/{k}")
         for hw in self.hw_sides:
             sub(ArmState, f"/{hw}/arm/state", f"arm/{hw}")
             sub(GripperState, f"/{hw}/gripper/state", f"gripper/{hw}")
             sub(GripperCommand, f"/{hw}/gripper/command", f"grip_cmd/{hw}")
             self.create_subscription(WrenchStamped, f"/{hw}/force/wrench",
                                      lambda m, k=f"force/{hw}": self._store(k, m), qos_profile_sensor_data)
+            sub(ForceStatus, f"/{hw}/force/status", f"force_status/{hw}")
 
         # 所有白名单服务的客户端在启动时建好（HTTP 线程里只调用、不创建，避免与执行器并发建实体）
         group = ReentrantCallbackGroup()
         names = [f"/safety/{n}" for n in SAFETY_ACTIONS]
         names += [f"/{hw}/gripper/{n}" for hw in self.hw_sides for n in GRIPPER_ACTIONS]
         names += [f"/{hw}/arm/{n}" for hw in self.hw_sides for n in ARM_ACTIONS]
+        names += [f"/{hw}/force/{n}" for hw in self.hw_sides for n in FORCE_ACTIONS]
         names += [f"/recorder/{n}" for n in RECORDER_ACTIONS.values()]
         self._trigger_clients = {n: self.create_client(Trigger, n, callback_group=group) for n in names}
         self._dataset_client = self.create_client(SetDataset, "/recorder/set_dataset", callback_group=group)
 
-        app = create_app(self, web_config(cfg, recording), self.events, static_dir, push_hz)
-        self._server = uvicorn.Server(uvicorn.Config(app, host=self.host, port=self.port, log_level="warning",
-                                                     lifespan="off"))
+        try:
+            previewer = Previewer()
+        except ImportError:                                   # 没有 OpenCV：只是没有预览
+            previewer = None
+            self.get_logger().warning("没有 OpenCV，相机预览不可用")
+        app = create_app(self, web_config(cfg, recording), self.events, static_dir, push_hz, previewer, preview_fps)
+        ucfg = dict(host=self.host, port=self.port, log_level="warning", lifespan="off")
+        try:                                                  # 预览是长连接：退出时最多等 1 s
+            server_cfg = uvicorn.Config(app, timeout_graceful_shutdown=1, **ucfg)
+        except TypeError:
+            server_cfg = uvicorn.Config(app, **ucfg)
+        self._server = uvicorn.Server(server_cfg)
         self._http = threading.Thread(target=self._server.run, name="web_gateway_http", daemon=True)
         self._http.start()
         ui = "界面已就绪" if (static_dir / "index.html").is_file() else f"未找到前端 {static_dir}，只提供 /api"
@@ -128,6 +145,12 @@ class WebGatewayNode(Node):
         now = time.monotonic()
         with self._lock:
             self._latest[key] = (now, msg)
+        if key.startswith("camera/"):
+            online, prev = bool(msg.online), self._prev_online.get(key)
+            if prev is not None and prev != online:
+                cam = key.split("/")[1]
+                self.events.add("info" if online else "warn", f"相机 {cam}{'已出图' if online else '断流：' + (msg.error or '无新帧')}")
+            self._prev_online[key] = online
         if key.startswith(("arm/", "gripper/")):
             online = bool(msg.online)
             prev = self._prev_online.get(key)
@@ -185,7 +208,9 @@ class WebGatewayNode(Node):
             "grippers": {hw: get(f"gripper/{hw}", _plain) for hw in self.hw_sides},
             "grip_cmd": {hw: get(f"grip_cmd/{hw}", lambda m: {"opening_mm": m.opening_mm}) for hw in self.hw_sides},
             "force": {hw: get(f"force/{hw}", _wrench) for hw in self.hw_sides},
+            "force_status": {hw: get(f"force_status/{hw}", _plain) for hw in self.hw_sides},
             "recorder": get("recorder", lambda m: {**_plain(m), "state_name": REC_NAME.get(m.state, "?")}),
+            "cameras": {k: get(f"camera/{k}", _plain) for k in self.cam_keys},
             "events": self.events.items(),
         }
 

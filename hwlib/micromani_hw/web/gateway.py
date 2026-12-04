@@ -7,8 +7,11 @@
   POST /api/safety/{name}              estop / ack / arm / disarm / start_teleop / stop_teleop / start_recording / stop_recording
   POST /api/gripper/{hw}/{name}        initialize / enable / disable / clear_error
   POST /api/arm/{hw}/{name}            stop
+  POST /api/force/{hw}/{name}          tare（六维力去皮，传感器须静止不受力）
   POST /api/recorder/dataset           {name, task}：打开 / 新建数据集，或只改任务（micromani_msgs/SetDataset）
   POST /api/recorder/{name}            save / discard（待处理片段）
+  GET  /api/camera/{key}/mjpeg?w=960   相机预览（multipart MJPEG，≤ preview_fps，从共享内存帧环读，按需缩放）
+  GET  /api/camera/{key}/snapshot.jpg  最新一帧 JPEG
   其余路径                              web/dist 静态页面
 只开放白名单内的 std_srvs/Trigger 服务；网关本身不直接发运动指令，所有安全约束仍由 safety_supervisor 与驱动执行。
 """
@@ -23,18 +26,22 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from micromani_hw.config import HW_SIDES, StationConfig
+from micromani_hw.camera.ring import RingReader, open_reader, ring_path
+from micromani_hw.config import CAMERA_KEYS, HW_SIDES, StationConfig
 
 SAFETY_ACTIONS = ("estop", "ack", "arm", "disarm", "start_teleop", "stop_teleop", "start_recording", "stop_recording")
 GRIPPER_ACTIONS = ("initialize", "enable", "disable", "clear_error")
 ARM_ACTIONS = ("stop",)
+FORCE_ACTIONS = ("tare",)
 RECORDER_ACTIONS = {"save": "save_episode", "discard": "discard_episode"}
 DEFAULT_TIMEOUT_S = 3.0
 SLOW_TIMEOUT_S = {"initialize": 12.0,           # 夹爪初始化最长约 8 s
+                  "tare": 8.0,                  # 去皮两段窗口各 ≤2 s
                   "save": 300.0, "discard": 30.0}   # 保存 = 视频编码 + finalize，长片段可能几十秒
 DATASET_TIMEOUT_S = 180.0                       # 首次打开要拉起写入进程并导入 torch / lerobot
 ESTOP_TIMEOUT_S = 1.0
@@ -43,7 +50,7 @@ ACTION_LABEL = {
     "estop": "急停", "ack": "复位急停", "arm": "使能", "disarm": "失能", "start_teleop": "开始遥操作",
     "stop_teleop": "停止遥操作", "start_recording": "开始录制", "stop_recording": "停止录制",
     "initialize": "夹爪初始化", "enable": "夹爪使能", "disable": "夹爪断使能", "clear_error": "夹爪清错", "stop": "滑台停止",
-    "save": "保存片段", "discard": "丢弃片段",
+    "save": "保存片段", "discard": "丢弃片段", "tare": "六维力去皮",
 }
 HW_LABEL = {"hw_left": "硬件左臂", "hw_right": "硬件右臂"}
 AXIS_NAMES = ["X", "Y", "Z", "Roll", "Pitch", "Yaw"]
@@ -106,13 +113,61 @@ def web_config(cfg: StationConfig, recording_available: bool = False) -> dict[st
         "gripper_max_mm": 10.0,
         "following_error_limit": list(fel) if fel else None,
         "force_warn": fwarn + mwarn,          # Fx Fy Fz（mN）Mx My Mz（mN·m），按通道比较绝对值（同旧平台 forceChannelLevel）
-        "cameras": ["microscope", "global", "wrist_left", "wrist_right"],
+        "cameras": list(CAMERA_KEYS),
+        "camera_info": {k: {"connected": c.connected, "device": c.device, "width": c.width, "height": c.height,
+                            "fps": c.fps, "record": c.record} for k, c in cfg.cameras.items()},
         "recording_available": recording_available,
     }
 
 
+class Previewer:
+    """网页预览：从帧环取最新帧 → 缩放 → JPEG。只在有人看时才编码；同一帧同一宽度只编一次。"""
+
+    def __init__(self, path_of=ring_path, quality: int = 75) -> None:
+        import cv2                                            # noqa: PLC0415
+        self.cv2, self._path_of, self.quality = cv2, path_of, quality
+        self._readers: dict[str, RingReader | None] = {}
+        self._cache: dict[tuple[str, int], tuple[int, bytes]] = {}
+        self._lock = threading.Lock()
+
+    def _reader(self, key: str) -> RingReader | None:
+        r = self._readers.get(key)
+        if r is None or r.stale():
+            if r is not None:
+                r.close()
+            r = open_reader(key, self._path_of(key))
+            self._readers[key] = r
+        return r
+
+    def jpeg(self, key: str, width: int) -> tuple[int, bytes] | None:
+        """(帧序号, JPEG)；没有帧时 None。"""
+        with self._lock:
+            r = self._reader(key)
+            if r is None:
+                return None
+            seq = r.latest_seq()
+            hit = self._cache.get((key, width))
+            if hit is not None and hit[0] == seq:
+                return hit
+            f = r.latest()
+        if f is None:
+            return None
+        cv2 = self.cv2
+        img = f.image
+        if 0 < width < img.shape[1]:
+            img = cv2.resize(img, (width, round(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        if not ok:
+            return None
+        out = (f.seq, buf.tobytes())
+        with self._lock:
+            self._cache[(key, width)] = out
+        return out
+
+
 def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
-               static_dir: Path | None = None, push_hz: float = 10.0) -> FastAPI:
+               static_dir: Path | None = None, push_hz: float = 10.0, previewer: Previewer | None = None,
+               preview_fps: float = 15.0) -> FastAPI:
     app = FastAPI(title="micromani_station gateway", docs_url="/api/docs", openapi_url="/api/openapi.json")
     hw_sides = set(station.get("arms", {})) or set(HW_SIDES)
 
@@ -150,6 +205,12 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
             raise HTTPException(404, f"未知操作 {hw}/{name}")
         return run(f"/{hw}/arm/{name}", name, f"{HW_LABEL.get(hw, hw)} ")
 
+    @app.post("/api/force/{hw}/{name}")
+    def force_action(hw: str, name: str) -> dict[str, Any]:
+        if hw not in hw_sides or name not in FORCE_ACTIONS:
+            raise HTTPException(404, f"未知操作 {hw}/{name}")
+        return run(f"/{hw}/force/{name}", name, f"{HW_LABEL.get(hw, hw)} ")
+
     @app.post("/api/recorder/dataset")
     def recorder_dataset(req: DatasetRequest) -> dict[str, Any]:
         ok, msg = backend.call_set_dataset(req.name.strip(), req.task.strip(), DATASET_TIMEOUT_S)
@@ -161,6 +222,40 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         if name not in RECORDER_ACTIONS:
             raise HTTPException(404, f"未知操作 {name}")
         return run(f"/recorder/{RECORDER_ACTIONS[name]}", name, "")
+
+    def _cam(key: str, w: int) -> int:
+        if key not in CAMERA_KEYS or previewer is None:
+            raise HTTPException(404, f"没有相机 {key}")
+        return max(0, min(int(w), 3840))
+
+    @app.get("/api/camera/{key}/snapshot.jpg")
+    def camera_snapshot(key: str, w: int = 0) -> Response:
+        w = _cam(key, w)
+        got = previewer.jpeg(key, w)
+        if got is None:
+            raise HTTPException(503, f"相机 {key} 无画面")
+        return Response(got[1], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/camera/{key}/mjpeg")
+    def camera_mjpeg(key: str, w: int = 960) -> StreamingResponse:
+        w = _cam(key, w)
+        period = 1.0 / max(1.0, preview_fps)
+
+        def gen():
+            last, idle_since = -1, time.monotonic()
+            while True:
+                t0 = time.monotonic()
+                got = previewer.jpeg(key, w)
+                if got is not None and got[0] != last:
+                    last, idle_since = got[0], t0
+                    yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(got[1])).encode()
+                           + b"\r\n\r\n" + got[1] + b"\r\n")
+                elif t0 - idle_since > 600:                  # 相机 10 分钟没出新帧：结束流，前端会重连
+                    return
+                time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
+                                 headers={"Cache-Control": "no-store"})
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket) -> None:
