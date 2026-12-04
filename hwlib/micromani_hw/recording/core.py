@@ -16,6 +16,7 @@ from typing import Any, Callable, Protocol, Sequence
 from micromani_hw.config import StationConfig
 from micromani_hw.recording import contract as C
 from micromani_hw.recording.aligner import TimedBuffer
+from micromani_hw.recording.quality import QualityConfig, TrainingTracker, assess, quality_score, sidecar_health, warnings_of
 
 IDLE, RECORDING, PENDING, ERROR = "IDLE", "RECORDING", "PENDING", "ERROR"
 
@@ -33,6 +34,7 @@ class RecorderConfig:
     video_codec: str = "h264"                   # 同旧平台 APPSTATION_LEROBOT_VCODEC 默认；4K 显微可改 h264_nvenc
     record_force: bool = True
     force_warn_n: tuple[float, ...] = (2.0, 2.0, 3.0, 0.02, 0.02, 0.02)
+    quality: QualityConfig = field(default_factory=QualityConfig)
 
 
 class Writer(Protocol):
@@ -65,8 +67,13 @@ def _f(v: Any) -> float:
 
 class RecorderCore:
     def __init__(self, station: StationConfig, cfg: RecorderConfig, writer_factory: Callable[[], Writer],
-                 clock: Callable[[], float] = time.monotonic, rings: Any = None) -> None:
+                 clock: Callable[[], float] = time.monotonic, rings: Any = None,
+                 origin_provider: Callable[[], dict[str, Sequence[float] | None]] | None = None) -> None:
+        """origin_provider：返回 硬件臂 → 当前工作原点（语义轴，mm / deg）或 None；录制开始时取一次，用于质检“起点偏离原点”。"""
         self.station, self.cfg, self._factory, self._clock = station, cfg, writer_factory, clock
+        self._origin_provider = origin_provider
+        self.cam_of_feature = {C.CAMERA_FEATURE_KEYS[k]: k for k, _, _ in cfg.cameras}
+        self.last_assessment: dict | None = None
         if rings is None and cfg.cameras:
             from micromani_hw.recording.images import CameraRings      # noqa: PLC0415
             rings = CameraRings([c[0] for c in cfg.cameras])
@@ -201,6 +208,8 @@ class RecorderCore:
         self.side_rows: dict[str, list[dict]] = {"encoder_raw": [], "gripper_raw": []}
         self.force_seen: set[str] = getattr(self, "force_seen", set())
         self.started_wall: float | None = None
+        self.tracker = TrainingTracker(self.cfg.fps)
+        self.origins: dict[str, Sequence[float] | None] = {}
 
     def on_recording_state(self, active: bool, now: float | None = None) -> None:
         """安全监督状态变化：进入 RECORDING 开始一条，离开（停止 / 急停）则收尾进入 PENDING。"""
@@ -215,6 +224,7 @@ class RecorderCore:
                 return
             self._reset_episode()
             self.t0, self.started_wall = now, time.time()
+            self.origins = self._origins_by_op()
             self.state, self.message = RECORDING, "录制中"
         elif active and self.state == PENDING:
             self.message = "上一条片段尚未保存或丢弃，本次录制未写入"
@@ -243,7 +253,9 @@ class RecorderCore:
                 self.state, self.message = ERROR, f"写入进程异常：{exc}"
                 return n
             for feat in r.get("overrun", []):          # 写入进程读帧时该槽已被覆盖（写入跟不上），用了最新帧
-                self.exceptions["camera_overrun"] = self.exceptions.get("camera_overrun", 0) + 1
+                key = f"overrun:{self.cam_of_feature.get(feat, feat)}"
+                self.exceptions[key] = self.exceptions.get(key, 0) + 1
+            self.tracker.add(values["observation.state"], values["action"])
             self.k += 1
             n += 1
             if not final and n >= self.cfg.fps:        # 单次最多补 1 s，避免长时间阻塞回调
@@ -264,7 +276,11 @@ class RecorderCore:
             return False, self.message
         self.saved_episodes, self.total_frames = int(info.get("episodes", self.saved_episodes + 1)), int(info.get("frames", 0))
         self.state = IDLE
-        self.message = f"已保存 episode {info.get('episode_index', self.saved_episodes - 1):03d}（{self.k} 帧）"
+        qa = self.last_assessment or {}
+        verdict = {"accept": "通过", "review": "建议复核", "rerecord": "建议重录"}.get(qa.get("recommendation", ""), "")
+        first = next((r["message"] for r in qa.get("reasons", []) if r.get("severity") == qa.get("recommendation")), "")
+        self.message = (f"已保存 episode {info.get('episode_index', self.saved_episodes - 1):03d}（{self.k} 帧）"
+                        + (f"；质检：{verdict}" if verdict else "") + (f"——{first}" if first else ""))
         return True, self.message
 
     def discard(self) -> tuple[bool, str]:
@@ -330,17 +346,48 @@ class RecorderCore:
         for key, _, _ in self.cfg.cameras:
             ref = self.rings.pick(key, t, self.cfg.camera_skew_s, self.cfg.stale_s)
             if ref.fallback:
-                self.exceptions["camera"] = self.exceptions.get("camera", 0) + 1
+                self.exceptions[f"camera:{key}"] = self.exceptions.get(f"camera:{key}", 0) + 1
             out.append(ref.wire(C.CAMERA_FEATURE_KEYS[key]))
         return out
 
     # ------------------------------------------------------------------ 状态 / 质检
+    def _origins_by_op(self) -> dict[str, Sequence[float] | None]:
+        if self._origin_provider is None:
+            return {}
+        try:
+            by_hw = self._origin_provider() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+        return {op: by_hw.get(hw) for op, hw in self.hw_of.items()}
+
     def quality(self) -> dict:
-        return {"frames": self.k, "durationS": round(self.k / self.cfg.fps, 3), "fps": self.cfg.fps,
-                "alignmentExceptions": dict(self.exceptions), "forceAlarmFrames": self.force_alarm_frames,
-                "maxForceN": {k: round(v, 4) for k, v in self.max_force.items()},
-                "sidecarRows": {k: len(v) for k, v in self.side_rows.items()},
-                "startedAt": self.started_wall, "task": self.task}
+        """一条 episode 的记录（旧平台 meta/episodes.jsonl 字段；id / episodeIndex / 数据索引由写入进程补）。"""
+        cams = [k for k, _, _ in self.cfg.cameras]
+        fe = self.station.nodes.get("safety_supervisor", {}).get("following_error_limit")
+        qcfg = self.cfg.quality
+        if qcfg.following_error_limit is None and fe:
+            qcfg = QualityConfig(**{**qcfg.__dict__, "following_error_limit": tuple(float(v) for v in fe)})
+        ep = {
+            "task": self.task, "status": "review", "frames": self.k, "fps": self.cfg.fps,
+            "durationS": round(self.k / self.cfg.fps, 3),
+            "createdAt": int(time.time() * 1000), "startedAt": self.started_wall, "native": True,
+            "lateFrames": 0,
+            "cameraDrops": {c: int(self.exceptions.get(f"camera:{c}", 0)) + int(self.exceptions.get(f"overrun:{c}", 0))
+                            for c in cams},
+            "alignmentCounts": dict(self.exceptions), "alignmentExceptions": [],
+            "forceAlarmFrames": self.force_alarm_frames,
+            "maxForceLeft": round(self.max_force.get("left", 0.0), 6),
+            "maxForceRight": round(self.max_force.get("right", 0.0), 6),
+            "trainingQuality": self.tracker.summary(self.hw_of, self.origins, qcfg),
+            "health": sidecar_health(self.side_rows, qcfg.following_error_limit),
+            "sidecarRows": {k: len(v) for k, v in self.side_rows.items()},
+            "motionOrigin": {op: (None if o is None else [float(v) for v in o]) for op, o in self.origins.items()},
+        }
+        ep["warnings"] = warnings_of(ep)
+        ep["qualityAssessment"] = assess(ep, qcfg, cams)
+        ep["quality"] = quality_score(ep["qualityAssessment"], ep)
+        self.last_assessment = ep["qualityAssessment"]
+        return ep
 
     def camera_problems(self) -> list[str]:
         return self.rings.problems(1.0) if self.rings is not None else []

@@ -139,8 +139,14 @@ def test_episode_frames_units_sides_and_save():
     assert core.status()["alignment_exceptions"] == 0
     ok, msg = core.save()
     assert ok and "episode 003" in msg and core.state == IDLE and core.saved_episodes == 4
+    assert "质检：建议复核" in msg
     side, q = w.saved[0]
-    assert q["frames"] == 31 and q["forceAlarmFrames"] == 31 and q["maxForceN"]["left"] > 3.4
+    assert q["frames"] == 31 and q["forceAlarmFrames"] == 31 and q["maxForceLeft"] > 3.4 and q["status"] == "review"
+    qa = q["qualityAssessment"]
+    assert qa["recommendation"] == "review"
+    assert {r["code"] for r in qa["reasons"]} >= {"force_alarm", "active_side_unknown"}   # 静止不动、力超提醒
+    assert q["trainingQuality"]["sides"]["left"]["hardwareSide"] == "hw_right"
+    assert q["health"]["arms"]["hw_left"]["offline"] == 0 and 40 <= q["quality"] <= 99
     assert len(side["encoder_raw"]) >= 2 * 49 and side["encoder_raw"][0]["dataset_side"] in ("left", "right")
     assert len(side["gripper_raw"]) >= 2 * 29
 
@@ -196,5 +202,5 @@ def test_images_are_picked_from_rings(tmp_path):
     refs = [im[0] for im in w.images]
     assert all(r["key"] == "observation.images.global" for r in refs)
     assert refs[0]["seq"] == 2 and refs[10]["seq"] == 12                 # t_k = 0.56 + k/30 → 最近帧 i = k + 2（偏差 0.007 s）
-    assert core.exceptions.get("camera", 0) > 0                         # 1.33 s 之后相机没新帧 → 回退计数
+    assert core.exceptions.get("camera:global", 0) > 0                  # 1.33 s 之后相机没新帧 → 回退计数
     ring.unlink()

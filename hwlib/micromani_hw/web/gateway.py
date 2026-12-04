@@ -19,6 +19,12 @@
   POST /api/memory/record/start|stop   {name} / {save}：记录网页下发成功的手动动作（存成绝对目标）
   POST /api/memory/{id}/replay|pause|resume|stop   回放（只在 ARMED，逐条到位再下一条，被拒 / 超时即中止）
   DELETE /api/memory/{id}
+  数据集复核（B-32；形状同旧平台，外壳 {ok, data, ts}，沿用旧前端数据集页）：
+  GET  /api/datasets                   数据集列表（含可见 episode 摘要与质检）
+  PATCH/DELETE /api/datasets/{id}       改名 / 删除整个数据集（录制节点正在用的不能删）
+  GET  /api/datasets/{id}/stats         统计；POST /split、/clean（标记 invalid）、/review/save
+  GET  /api/datasets/{id}/episodes/{eid}   详情（≤300 个曲线样本 + 质检）；PATCH 改名 / 状态；DELETE 软删除
+  GET  /api/datasets/{id}/frame_image?episode_id=&camera=&frame=&w=   从 mp4 解出一帧 JPEG
   GET  /api/camera/{key}/controls      UVC 控件列表（名称、类型、范围、菜单、当前值、inactive）+ 已保存值
   POST /api/camera/{key}/controls      {values: {名: 值}, save}：下发（逐个，开关类在前），保存后重连自动重下
   POST /api/camera/{key}/controls/reset  全部恢复相机默认值并清除保存
@@ -59,6 +65,7 @@ from micromani_hw.camera.v4l2ctl import CameraControls
 from micromani_hw.config import CAMERA_KEYS, HW_SIDES, StationConfig
 from micromani_hw.runtime.manual import ARMED, ManualCore, manual_config
 from micromani_hw.runtime.memory import MemoryStore, Replay
+from micromani_hw.web.datasets import DatasetStore
 from micromani_hw.runtime.origin import OriginStore
 from micromani_hw.settings import BY_KEY, SettingsStore
 
@@ -309,7 +316,8 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
                static_dir: Path | None = None, push_hz: float = 10.0, previewer: Previewer | None = None,
                preview_fps: float = 15.0, manual: ManualCore | None = None,
                settings: SettingsStore | None = None, origins: OriginStore | None = None,
-               camera_ctl: CameraControls | None = None, memory: MemoryStore | None = None) -> FastAPI:
+               camera_ctl: CameraControls | None = None, memory: MemoryStore | None = None,
+               datasets: DatasetStore | None = None) -> FastAPI:
     app = FastAPI(title="micromani_station gateway", docs_url="/api/docs", openapi_url="/api/openapi.json")
     hw_sides = set(station.get("arms", {})) or set(HW_SIDES)
     manual_lock = threading.Lock()
@@ -671,6 +679,78 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         except KeyError:
             raise HTTPException(404, f"没有动作记忆 {mid}") from None
         return {"success": True, "message": "已删除"}
+
+    # ------------------------------------------------------------ 数据集复核（B-32，旧平台接口形状）
+    def env(data: Any = None) -> dict[str, Any]:
+        return {"ok": True, "data": clean(data if data is not None else {}), "ts": int(time.time() * 1000)}
+
+    def _ds() -> DatasetStore:
+        if datasets is None:
+            raise HTTPException(404, "数据集浏览未启用")
+        return datasets
+
+    def ds_call(fn, *a):
+        try:
+            return env(fn(*a))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, {"code": "NOT_FOUND", "message": str(exc)}) from None
+        except PermissionError as exc:
+            raise HTTPException(409, {"code": "IN_USE", "message": str(exc)}) from None
+        except ValueError as exc:
+            raise HTTPException(400, {"code": "BAD_REQUEST", "message": str(exc)}) from None
+
+    @app.get("/api/datasets")
+    def ds_list() -> dict[str, Any]:
+        return env({"datasets": _ds().list(), "root": str(_ds().root)})
+
+    @app.patch("/api/datasets/{dataset_id}")
+    def ds_update(dataset_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return ds_call(_ds().update_dataset, dataset_id, body)
+
+    @app.delete("/api/datasets/{dataset_id}")
+    def ds_delete(dataset_id: str) -> dict[str, Any]:
+        r = ds_call(_ds().delete_dataset, dataset_id)
+        events.add("warn", f"已删除数据集 {dataset_id}")
+        return r
+
+    @app.get("/api/datasets/{dataset_id}/stats")
+    def ds_stats(dataset_id: str) -> dict[str, Any]:
+        return ds_call(_ds().stats, dataset_id)
+
+    @app.post("/api/datasets/{dataset_id}/split")
+    def ds_split(dataset_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        return ds_call(_ds().split, dataset_id, body or {})
+
+    @app.post("/api/datasets/{dataset_id}/clean")
+    def ds_clean(dataset_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        r = ds_call(_ds().clean, dataset_id, body or {})
+        if r["data"].get("applied"):
+            events.add("info", f"数据集 {dataset_id}：{len(r['data']['issues'])} 条标记为无效")
+        return r
+
+    @app.post("/api/datasets/{dataset_id}/review/save")
+    def ds_review_save(dataset_id: str) -> dict[str, Any]:
+        return ds_call(_ds().review_saved, dataset_id)
+
+    @app.get("/api/datasets/{dataset_id}/episodes/{episode_id}")
+    def ds_episode(dataset_id: str, episode_id: str) -> dict[str, Any]:
+        return ds_call(_ds().episode_detail, dataset_id, episode_id)
+
+    @app.patch("/api/datasets/{dataset_id}/episodes/{episode_id}")
+    def ds_episode_update(dataset_id: str, episode_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return ds_call(_ds().update_episode, dataset_id, episode_id, body)
+
+    @app.delete("/api/datasets/{dataset_id}/episodes/{episode_id}")
+    def ds_episode_delete(dataset_id: str, episode_id: str) -> dict[str, Any]:
+        return ds_call(_ds().delete_episode, dataset_id, episode_id)
+
+    @app.get("/api/datasets/{dataset_id}/frame_image")
+    def ds_frame_image(dataset_id: str, episode_id: str, camera: str, frame: int = 0, w: int = 0) -> Response:
+        try:
+            jpeg = _ds().frame_image(dataset_id, episode_id, camera, frame, max(0, min(w, 3840)))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, {"code": "FRAME_IMAGE_NOT_FOUND", "message": str(exc)}) from None
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/gripper/{hw}/{name}")
     def gripper_action(hw: str, name: str) -> dict[str, Any]:

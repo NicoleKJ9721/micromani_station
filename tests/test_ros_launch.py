@@ -272,6 +272,21 @@ def recorder_checks(port: int, ds_root: Path) -> None:
     assert (ds_root / "smoke" / "encoder_raw" / "episode_000000.parquet").is_file()
     app = json.loads((ds_root / "smoke" / "meta" / "appstation_info.json").read_text(encoding="utf-8"))
     assert app["episodeQuality"][0]["frames"] == frames and app["dataContract"]["version"].endswith(".v2")
+    lst = httpx.get(f"{base}/api/datasets", timeout=10).json()                     # B-32：数据集复核（旧平台接口形状）
+    assert lst["ok"] and [d["id"] for d in lst["data"]["datasets"]] == ["smoke"], lst
+    ep = lst["data"]["datasets"][0]["episodes"][0]
+    assert ep["id"] == "episode_000000" and ep["frames"] == frames and ep["status"] == "review", ep
+    assert ep["qualityAssessment"]["recommendation"] in ("accept", "review", "rerecord"), ep
+    assert ep["trainingQuality"]["sides"]["left"]["hardwareSide"] == "hw_right", ep
+    det = httpx.get(f"{base}/api/datasets/smoke/episodes/episode_000000", timeout=10).json()["data"]["episode"]
+    assert len(det["samples"]) == frames and len(det["samples"][0]["leftJoints"]) == 6, det["samples"][:1]
+    img = httpx.get(f"{base}/api/datasets/smoke/frame_image",
+                    params={"episode_id": "episode_000000", "camera": "global", "frame": 10}, timeout=20)
+    assert img.status_code == 200 and img.content[:2] == b"\xff\xd8", (img.status_code, img.text[:200])
+    r = httpx.patch(f"{base}/api/datasets/smoke/episodes/episode_000000", json={"status": "valid"}, timeout=5).json()
+    assert r["ok"], r
+    assert httpx.get(f"{base}/api/datasets/smoke/stats", timeout=5).json()["data"]["statusCounts"] == {"valid": 1}
+    assert httpx.delete(f"{base}/api/datasets/smoke", timeout=5).status_code == 409          # 录制节点正在用
     assert httpx.post(f"{base}/api/safety/stop_teleop", timeout=5).json()["success"]
     assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
 

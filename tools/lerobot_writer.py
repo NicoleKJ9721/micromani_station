@@ -6,7 +6,8 @@ micromani_hw.recording.protocol 消息；日志写 stderr。
   open     {root, repo_id, fps, features, app_info}   新建或续写（续写前核对 features 与录制契约一致）
   frame    {values: {特征: [float...]}, task, images: [{key: 特征名, ring: 帧环路径, seq: 帧序号}]}
            图像从共享内存帧环直接读（micromani_hw.camera.ring）；该槽已被覆盖时改用环内最新帧并在回复 overrun 里列出
-  save     {sidecars: {encoder_raw: [...], gripper_raw: [...]}, quality: {...}}
+  save     {sidecars: {encoder_raw: [...], gripper_raw: [...]}, quality: {episode 记录（质检等）}}
+           追加一行到 meta/episodes.jsonl（旧平台格式），appstation_info.episodeQuality 只存摘要
   discard  {}
   close    {}
 写法沿用旧平台 dataset_recorder 的 native writer：create(metadata_buffer_size=1, batch_encoding_size=1,
@@ -24,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hwlib"))
 from micromani_hw.camera.ring import RingReader  # noqa: E402
+from micromani_hw.recording import episodes  # noqa: E402
 from micromani_hw.recording.protocol import read_msg, write_msg  # noqa: E402
 
 
@@ -153,14 +155,25 @@ class Writer:
 
     def save(self, h: dict) -> dict:
         t0 = time.monotonic()
+        from_index = int(self.ds.meta.total_frames)
         self.ds.save_episode()
         idx = int(self.ds.meta.total_episodes) - 1
         self._write_sidecars(idx, h.get("sidecars", {}))
+        q = dict(h.get("quality", {}))
+        eid = f"episode_{idx:06d}"
+        frames = int(q.get("frames", self.frames_in_episode))
+        record = {"id": eid, "name": eid, **q, "episodeIndex": idx, "datasetFromIndex": from_index,
+                  "datasetToIndex": from_index + frames, "deleted": False, "savedAt": now_ms()}
+        episodes.append(self.root, record)          # meta/episodes.jsonl（旧平台格式，含质检与状态）
         p = self._app_info_path()
-        info = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-        info.setdefault("episodeQuality", []).append(dict(h.get("quality", {}), episodeIndex=idx, savedAt=now_ms()))
-        info["updatedAt"] = now_ms()
-        p.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        qa = q.get("qualityAssessment") or {}
+        with episodes.locked(self.root):            # 网关改数据集名称时也拿这把锁
+            info = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            info.setdefault("episodeQuality", []).append({
+                "episodeIndex": idx, "frames": frames, "durationS": q.get("durationS"), "task": q.get("task"),
+                "recommendation": qa.get("recommendation"), "quality": q.get("quality"), "savedAt": now_ms()})
+            info["updatedAt"] = now_ms()
+            p.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         self.ds.finalize()                         # 每条落盘完整，再续写
         self._resume()
         self.frames_in_episode = 0

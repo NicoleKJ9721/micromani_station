@@ -1,6 +1,7 @@
 """recorder 侧：拉起并驱动 tools/lerobot_writer.py（.venv-lerobot 的 Python 3.12）。"""
 from __future__ import annotations
 
+import os
 import selectors
 import subprocess
 import threading
@@ -20,8 +21,11 @@ class SubprocessWriter:
             raise WriterError(f"找不到 LeRobot 环境的 Python：{python}（用 uv 建 .venv-lerobot，见 COLLAB 五-B）")
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         self._log = open(log_path, "ab")
+        # 不继承 PYTHONPATH：launch 给 ROS 节点加了 .venv（Python 3.10）的 site-packages，其中的二进制包
+        # （pyarrow 等）会遮住 .venv-lerobot（3.12）里的同名包而导入失败；写入脚本自己把 hwlib 加进 sys.path
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
         self.p = subprocess.Popen([python, "-u", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=self._log, bufsize=0)
+                                  stderr=self._log, bufsize=0, env=env)
         self._lock = threading.Lock()
         hello = self._read(start_timeout_s)          # 导入 torch / lerobot 需要几秒
         if not hello.get("ok"):

@@ -297,7 +297,7 @@ micromani_station/
 | `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `DONE`（Round 16；真机到后填设备路径并验证）|
 | `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 绝对定位 / 回零 / 读控制器参数。 | `DONE`（Round 17；真机首次回零前须核对原点开关）|
 | `B-31` | **P1（M5）** | web & 各节点参数 | “硬件设置”页：按旧平台设置页逐卡补齐参数设置与调试功能（清单见五-C），overrides.yaml 持久化 + 参数快照。 | `PARTIAL`（Round 18：框架 + 47 项参数；Round 19：工作原点、夹爪手动开合、相机 V4L2 控件、力统计 / CSV 导出、MC600 控制器参数写入（回读校验）、动作记忆与回放——**后端 + HTTP API 完成**；网页端按用户意见暂不改，待用户决定前端方案（可能沿用旧平台界面风格）） |
-| `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃已完成；数据集页与质检待做） |
+| `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃；Round 20：**质检与数据集复核后端完成**（三级建议、meta/episodes.jsonl、旧平台形状的 /api/datasets 接口）；数据集页前端随旧界面迁移再接） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
@@ -1139,3 +1139,22 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - **部署机 = kj-4090**（DC 设备 `kj`：Ubuntu 22.04.5、RTX 4090、30 GB、24 核，USB 口充足）。开发继续在 kj-ubuntu；kj-4090 目前没有 ROS，需 sudo 的安装步骤已写到其桌面 `~/桌面/待安装清单.md`（ROS 2 Humble desktop、cv_bridge、colcon、python3-opencv、v4l-utils、adb，用户加入 dialout / video 组）。装好后迁仓库、建 venv / `.venv-lerobot`、跑全量测试；硬件直接接在 kj-4090 上，udev 规则到时在那台机器上生成。
 - **前端沿用旧平台界面**（`ccoxo/E2EAPP_MicroMani` 的 React 前端），改接新后端 API；**后端功能优先**，后端做完再迁前端。本地那版新界面草稿作废、不部署。
 - 仍需用户提供的材料清单见项目文档《新平台上位机_需求与设计决策》第 7 节（滑台规格、旧平台在用参数、旧数据集样本、采集任务与废数据标准、HKVL 标定证书；到货时的接线表与机构尺寸）。
+
+### [2026-12-04] `[Opus 5.5]` Round 20：B-32 后端——录制质检 + 数据集复核接口（旧平台接口形状）
+
+**方法**：照搬旧平台 `dataset_recorder` 的质检与数据集接口（`_quality_assessment` 三级建议、`meta/episodes.jsonl` 片段清单与软删除、`list_datasets / episode_detail / update_episode / delete_episode / dataset_stats / split / clean / resolve_frame_image` 的返回结构），以便以后直接沿用旧平台前端的数据集页；只改新硬件 / 新链路不同的部分。
+
+**做了什么**
+- `recording/quality.py`：
+  - `TrainingTracker` 逐帧记 14 维 state / action 的起止值、动作范围、前 1 秒夹爪最低值 → `trainingQuality`（旧字段：活动侧、起点偏离工作原点、起止夹爪开口、平移范围……）。新平台 state 是绝对指令位置，起点偏离按录制开始时网关记录的工作原点（`work_origin.json`）计算；没记原点则跳过并标 `originKnown=false`。
+  - `sidecar_health`：从旁路 encoder_raw / gripper_raw 统计滑台掉线、各轴最大跟随误差（阈值取 safety 的 following_error_limit）、夹爪过热 / 不可用。
+  - `assess` 三级建议 accept / review / rerecord（阈值同旧平台）：对齐异常率（≥1 % 复核、≥10 % 重录）、各相机异常率（≥2 % / ≥5 %）、时长 < 1 s、力峰值 > 4 N、力提醒帧、滑台掉线（重录）、跟随误差超限、夹爪过热 / 不可用、未识别活动侧、起点偏离原点（> 0.5 mm 复核、> 1 mm 重录）、起止夹爪开口（PGEA-2-10 全开 10 mm，可配置 / 关闭）。原始统计全部保留。
+- `RecorderCore.quality()` 产出旧平台格式的 episode 记录；相机异常改为按相机计数（`camera:<key>` / `overrun:<key>`）；保存提示直接带结论，如“已保存 episode 003（300 帧）；质检：建议复核——……”。新保存的片段状态一律为 review，由人复核（同旧平台）。
+- `recording/episodes.py`：`meta/episodes.jsonl` 读 / 追加 / 修改，写入进程与网关共用 flock（`meta/.episodes.lock`），临时文件 + `os.replace` 原子写；编号重复拒写。写入进程保存时追加整条记录（含 `datasetFromIndex / ToIndex`），`appstation_info.episodeQuality` 只留摘要；改 appstation_info 也拿同一把锁。
+- `web/datasets.py` + 网关路由（外壳 `{ok, data, ts}`，同旧平台）：`GET /api/datasets`；`PATCH / DELETE /api/datasets/{id}`（录制节点正在用的数据集 409）；`/stats`、`/split`、`/clean`（按帧数 / 对齐异常比例 / 质检“重录”批量标 invalid）、`/review/save`；`GET / PATCH / DELETE /api/datasets/{id}/episodes/{eid}`（详情含 ≤300 个曲线样本：µm + 度、脉冲、六维力、夹爪、动作；删除 = 软删除）；`GET /api/datasets/{id}/frame_image?episode_id=&camera=&frame=&w=`（按 LeRobot v3 `meta/episodes` 的视频偏移用 OpenCV 解 mp4 取帧）。外来数据集没有 episodes.jsonl 时从 LeRobot 元数据补出。
+- 环境：网关所在 `.venv` 装了 `pyarrow 18.1`（读 parquet；兼容系统 numpy 1.21，无需 sudo）。
+- 顺带修：录制写入进程（`.venv-lerobot`，Python 3.12）不再继承 `PYTHONPATH`——launch 给节点加的 `.venv` site-packages 里有了 3.10 版 pyarrow，会遮住 3.12 的同名包导致 `No module named 'pyarrow.lib'`（launch 测试抓到）。
+
+**测试**：新增 `test_quality.py`（活动侧 / 原点 / 夹爪起止、各级阈值、旁路健康、episodes.jsonl 并发追加、复核流程：改名 / 改状态 / 软删除 / 统计 / 清洗 / 划分 / 改数据集名 / 删除保护、parquet 曲线样本）；`test_gateway` 数据集路由；`test_recording` 保存记录含质检；launch 测试真录一条后走通 `/api/datasets` 列表、详情 {帧数} 个样本、mp4 取帧得 JPEG、改状态、统计、删除被拒。全部测试 260 passed。
+
+**下一步（B-35 规划）**：盘点旧平台前端用到的全部接口，逐个映射到新后端（已有 / 改形状 / 需新增 / 不再需要），作为迁移旧界面的依据。

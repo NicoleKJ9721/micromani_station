@@ -42,6 +42,7 @@ from micromani_hw.runtime.manual import ManualCore, manual_config
 from micromani_hw.camera.v4l2ctl import CameraControls, CameraControlStore
 from micromani_hw.runtime.memory import MemoryStore
 from micromani_hw.runtime.origin import OriginStore
+from micromani_hw.web.datasets import DatasetStore
 from micromani_hw.settings import SettingsStore
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
                                       Previewer, create_app, web_config)
@@ -156,7 +157,9 @@ class WebGatewayNode(Node):
             self.get_logger().warning("没有 OpenCV，相机预览不可用")
         app = create_app(self, web_config(cfg, recording, manual), self.events, static_dir, push_hz, previewer, preview_fps,
                          manual=manual, settings=settings, origins=origins,
-                         camera_ctl=camera_ctl, memory=MemoryStore(settings.path.with_name("action_memory.json")))
+                         camera_ctl=camera_ctl, memory=MemoryStore(settings.path.with_name("action_memory.json")),
+                         datasets=DatasetStore(cfg.nodes.get("recorder", {}).get("dataset_root", "~/micromani_datasets"),
+                                               self._active_dataset))
         ucfg = dict(host=self.host, port=self.port, log_level="warning", lifespan="off")
         try:                                                  # 预览是长连接：退出时最多等 1 s
             server_cfg = uvicorn.Config(app, timeout_graceful_shutdown=1, **ucfg)
@@ -217,6 +220,11 @@ class WebGatewayNode(Node):
         for f in sorted(self._prev_faults - faults):
             self.events.add("info", f"故障解除：{f}")
         self._prev_faults = faults
+
+    def _active_dataset(self) -> str:
+        with self._lock:
+            rec = self._latest.get("recorder")
+        return str(rec[1].dataset) if rec is not None else ""
 
     def _on_recorder(self, msg: RecorderStatus) -> None:
         self._store("recorder", msg)

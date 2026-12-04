@@ -416,3 +416,25 @@ def test_memory_record_and_replay(tmp_path, monkeypatch):
     assert "不新鲜" in client.get("/api/memory").json()["replay"]["message"]
     assert client.delete("/api/memory/1").json()["success"]
     assert client.post("/api/memory/1/replay").status_code == 404
+
+
+def test_dataset_routes(tmp_path):
+    from micromani_hw.web.datasets import DatasetStore
+    from test_quality import make_dataset
+    make_dataset(tmp_path)
+    cfg = load(ROOT / "config" / "sides.yaml")
+    client = TestClient(create_app(FakeBackend(), web_config(cfg), EventLog(), None,
+                                   datasets=DatasetStore(tmp_path, lambda: "")))
+    r = client.get("/api/datasets").json()
+    assert r["ok"] and r["data"]["datasets"][0]["id"] == "ds1" and len(r["data"]["datasets"][0]["episodes"]) == 3
+    assert client.get("/api/datasets/ds1/episodes/episode_000001").json()["data"]["episode"]["samples"] == []   # 无 parquet
+    assert client.patch("/api/datasets/ds1/episodes/episode_000001", json={"status": "valid"}).json()["ok"]
+    assert client.patch("/api/datasets/ds1/episodes/episode_000001", json={"status": "x"}).status_code == 400
+    assert client.delete("/api/datasets/ds1/episodes/episode_000000").json()["data"] == {"deleted": "episode_000000"}
+    assert client.get("/api/datasets/ds1/episodes/episode_000000").status_code == 404
+    assert client.get("/api/datasets/ds1/stats").json()["data"]["episodes"] == 2
+    assert client.post("/api/datasets/ds1/clean", json={"apply": True}).json()["data"]["applied"]
+    assert client.get("/api/datasets/nope/stats").status_code == 404
+    assert client.get("/api/datasets/ds1/frame_image", params={"episode_id": "episode_000001", "camera": "global"}).status_code == 404
+    assert client.delete("/api/datasets/ds1").json()["ok"]
+    assert client.get("/api/datasets").json()["data"]["datasets"] == []

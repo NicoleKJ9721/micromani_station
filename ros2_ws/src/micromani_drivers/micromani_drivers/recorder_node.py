@@ -23,6 +23,8 @@ LeRobot 写盘在独立进程（.venv-lerobot 的 Python 3.12，tools/lerobot_wr
 相机：sides.yaml cameras 里已接入且 record 为真的相机进数据集（observation.images.<key>，尺寸即配置尺寸），
       图像从 camera_node 的共享内存帧环按帧时刻挑选，开始录制时任一路 1 s 内无新帧则拒绝本条。
   status_hz        10
+质检（B-32）：保存时按旧平台规则给出 接受 / 复核 / 重录 建议（micromani_hw.recording.quality），整条记录追加到
+      数据集 meta/episodes.jsonl；“起点偏离工作原点”用录制开始时网关记录的工作原点（work_origin.json）。
 """
 from __future__ import annotations
 
@@ -39,7 +41,8 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from std_srvs.srv import Trigger
 
-from micromani_hw.config import load
+from micromani_hw.config import load, overrides_path
+from micromani_hw.runtime.origin import OriginStore
 from micromani_hw.recording.core import ERROR, IDLE, PENDING, RECORDING, RecorderConfig, RecorderCore
 from micromani_hw.recording.writer_client import SubprocessWriter
 from micromani_msgs.msg import ArmState, ArmTarget, GripperCommand, GripperState, RecorderStatus, SafetyStatus
@@ -76,8 +79,15 @@ class RecorderNode(Node):
             return SubprocessWriter(py, script, str(log_dir / f"lerobot_writer_{time.strftime('%Y%m%d')}.log"))
 
         cams = tuple((c.key, c.width, c.height) for c in station.recorded_cameras())
+        origin_file = overrides_path(cfg_path).with_name("work_origin.json")     # 网关“工作原点”写的同一个文件
+
+        def origins() -> dict:
+            st = OriginStore(origin_file)
+            return {hw: st.get(hw)["current"] for hw in station.arms}
+
         self.core = RecorderCore(station, RecorderConfig(fps=fps, record_force=record_force, force_warn_n=warn,
-                                                         cameras=cams, video_codec=vcodec), factory)
+                                                         cameras=cams, video_codec=vcodec), factory,
+                                 origin_provider=origins)
         self.core.root = self.root           # 未打开数据集时界面也显示实际根目录
         self._op = threading.Lock()          # 状态机 / 写入进程操作串行化；数据回调只进线程安全的缓冲，不拿这把锁
         self._prev_rec: bool | None = None
