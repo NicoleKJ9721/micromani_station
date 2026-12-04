@@ -300,7 +300,7 @@ micromani_station/
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃；Round 20：**质检与数据集复核后端完成**（三级建议、meta/episodes.jsonl、旧平台形状的 /api/datasets 接口）；数据集页前端随旧界面迁移再接） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
-| `B-35` | **P1（M5）** | `web/compat` & 旧前端 | 沿用旧平台前端：在网关加“旧前端兼容层”（旧接口形状 + /ws 遥测帧 + 控制租约），按页分 5 期迁移，规划见五-D。 | `OPEN`（Round 20 规划完成；后端优先，逐期实现） |
+| `B-35` | **P1（M5）** | `web/compat` & 旧前端 | 沿用旧平台前端：在网关加“旧前端兼容层”（旧接口形状 + /ws 遥测帧 + 控制租约），按页分 5 期迁移，规划见五-D。 | `OPEN`（Round 21：第 1 期完成——兼容层骨架 + /ws 遥测 / 租约 + 总览；第 2–5 期待做） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
 | `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
 | `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
@@ -1195,3 +1195,20 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 ### [2026-12-04] `[Opus 5.5]` Round 20 补：B-35 旧前端兼容层规划
 
 按用户决定（界面沿用旧平台），盘点了旧后端 102 个路由与旧前端实际调用，逐个映射到新后端，规划见“五-D”。结论：数据集类已对齐（B-32）；最大工作量是 `/ws` 遥测帧与控制租约（第 1 期）；新增功能只有相机枚举 / 腕部相机绑定和“回放到机器人”；模型 / 微调 / 自动执行类先占位。下一步按五-D 第 1 期实现。
+
+### [2026-12-04] `[Opus 5.5]` Round 21：B-35 第 1 期——旧前端换上，兼容层骨架 + /ws 遥测
+
+**前端替换**：现有新前端打标签 `frontend-v1` 存档后，`web/frontend` 换成旧平台前端（ccoxo/E2EAPP_MicroMani 分支 xie，提交 a3e0cef，去掉 node_modules / output / *.bat，来源记在 `web/frontend/.old_platform`）；`npm ci && npm run build` 后产物放 `web/dist`。旧前端默认连 `:18082`，不用改任何环境变量。
+
+**兼容层**（`hwlib/micromani_hw/web/compat.py`，网关节点在 `compat_port`=18082 另起一个 uvicorn；原生 8080 接口与原生 `/ws` 不变，现有测试不受影响）：
+- `/ws`：按旧前端 `telemetryIngress.ts` 的校验规则从网关快照组 `telemetry` 帧（20 Hz）——数组按**硬件侧**顺序：`jointPositions[0:6]` = 硬件左臂语义 X Y Z（µm）+ Roll Pitch Yaw（°），`forceLeft` = 硬件左（mN → N），`gripperPositions` = [硬件左, 硬件右] mm；`motionEnabled` 由安全状态（ARMED / TELEOP / RECORDING）+ 臂在线推出；`forceStatus.safety.latched` = ESTOP_LATCHED；`calibration.state` 固定 ready（新平台由 HKVL 去皮负责，避免旧页面自检卡住）；`teleopHands` 填 PICO 手柄；数据过期（> 0.5 s）一律置零 / null。另发 `control_lease`（后端持有，同一时刻一个控制页面，其余 `?mode=observe`）、`record_status`（变化时）、`log`（事件日志，`[BACKEND]` 通道）。控制页面断开记一条警告事件。
+- 读：`/api/settings`（旧平台 `default_config()` 原样打底 + 新平台实际值：HKVL 串口、PGEA 端口 / 站号、行程 10 mm、力提醒阈值、录制目录 / 帧率、平台说明）、`/api/hardware/status`、`/api/health`、`/api/record/status`；占位只读：`/api/motion/origin`、`/api/teleop/mapping/status`、`/api/replay/status`、`/api/models`、`/api/fine_tune/jobs`（页面显示空，不报错）。
+- 写：急停 / 复位确认转发原生 `/api/safety/estop|ack`（原生做门控，兼容层自己不发运动指令）；原生 `success=false` 译成 `ok=false`，旧 `postCommand` 据此提示。
+- 直通：`/api/datasets*`（B-32 已是旧形状）、`/api/cameras/{key}/stream|snapshot` → 原生 MJPEG / 快照。
+- 其余 `/api/*` 返回 501 `{code: NOT_IMPLEMENTED, message: 新平台兼容层暂未提供 …}`。
+- `compat_defaults.py`：旧平台 `backend/core/defaults.py` 原样拷贝（注明来源，只作打底）。
+- `tools/open_ui.sh` 默认打开 18082。
+
+**测试**：新增 `test_compat.py`（遥测帧逐项按旧前端解析规则检查、单位 / 侧别 / 过期置零 / 急停锁存、租约唯一与释放、观察者、日志、转发 ok=false、数据集直通、501、占位接口）；launch 测试在真 ROS 栈上连 18082 `/ws` 校验遥测帧与 `/api/settings`、`/api/datasets`。全部测试 264 passed。
+
+**下一步**：第 2 期——手动 / 安全页（使能 / 去使能、点动、绝对定位、回零、夹爪、工作原点）映射到原生 `/api/manual/*`、`/api/safety/*`、`/api/gripper/*`。

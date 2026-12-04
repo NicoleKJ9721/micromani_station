@@ -91,6 +91,15 @@ def web_checks(port: int, spin) -> None:
     assert httpx.get(f"{base}/api/config", timeout=2).json()["operator_to_hw"]["left"] == "hw_right"
     with connect(f"ws://127.0.0.1:{port}/ws", open_timeout=3) as ws:
         assert json.loads(ws.recv(timeout=3))["safety"]["state"] == 1
+    from test_compat import check_like_old_frontend                             # B-35：旧前端兼容层（18082）
+    with connect("ws://127.0.0.1:18082/ws", open_timeout=3) as ws:
+        msgs = [json.loads(ws.recv(timeout=3)) for _ in range(3)]
+        assert msgs[0]["type"] == "control_lease" and msgs[0]["data"]["status"] == "active", msgs[0]
+        tele = next(m["data"] for m in msgs if m["type"] == "telemetry")
+        check_like_old_frontend(tele)
+        assert tele["halOk"] and tele["forceStatus"]["sides"]["left"]["healthy"], tele["forceStatus"]
+    assert httpx.get("http://127.0.0.1:18082/api/settings", timeout=3).json()["force"]["source"] == "hkvl_serial"
+    assert httpx.get("http://127.0.0.1:18082/api/datasets", timeout=5).json()["ok"]
     r = httpx.post(f"{base}/api/gripper/hw_left/initialize", timeout=15).json()
     assert r["success"], r
     r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.1}, timeout=5).json()

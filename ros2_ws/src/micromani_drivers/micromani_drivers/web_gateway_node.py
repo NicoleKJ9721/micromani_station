@@ -14,6 +14,7 @@
   config         config/sides.yaml 路径（必填；左右映射、轴名、软限位都从这里来）
   static_dir     前端构建产物目录（默认 <config 所在仓库>/web/dist）
   host / port    默认 0.0.0.0 / 8080（实验室内网访问；无鉴权，不要暴露到公网）
+  compat_port    旧前端兼容层端口（默认 18082 = 旧前端默认连的端口；0 = 不开），见 web/compat.py
   push_hz        WebSocket 推送频率（默认 20；前端据此画 10 s 曲线）
   recording_available  录制节点（M4）是否已接入，界面据此启用“开始录制”
 """
@@ -42,6 +43,7 @@ from micromani_hw.runtime.manual import ManualCore, manual_config
 from micromani_hw.camera.v4l2ctl import CameraControls, CameraControlStore
 from micromani_hw.runtime.memory import MemoryStore
 from micromani_hw.runtime.origin import OriginStore
+from micromani_hw.web.compat import create_compat_app
 from micromani_hw.web.datasets import DatasetStore
 from micromani_hw.settings import SettingsStore
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
@@ -91,6 +93,7 @@ class WebGatewayNode(Node):
         static = self.declare_parameter("static_dir", "").value
         self.host = self.declare_parameter("host", "0.0.0.0").value
         self.port = int(self.declare_parameter("port", 8080).value)
+        self.compat_port = int(self.declare_parameter("compat_port", 18082).value)   # 旧前端兼容层（B-35）；0 = 不开
         push_hz = float(self.declare_parameter("push_hz", 20.0).value)
         preview_fps = float(self.declare_parameter("preview_fps", 15.0).value)
         recording = bool(self.declare_parameter("recording_available", False).value)
@@ -155,7 +158,8 @@ class WebGatewayNode(Node):
         except ImportError:                                   # 没有 OpenCV：只是没有预览
             previewer = None
             self.get_logger().warning("没有 OpenCV，相机预览不可用")
-        app = create_app(self, web_config(cfg, recording, manual), self.events, static_dir, push_hz, previewer, preview_fps,
+        wcfg = web_config(cfg, recording, manual)
+        app = create_app(self, wcfg, self.events, static_dir, push_hz, previewer, preview_fps,
                          manual=manual, settings=settings, origins=origins,
                          camera_ctl=camera_ctl, memory=MemoryStore(settings.path.with_name("action_memory.json")),
                          datasets=DatasetStore(cfg.nodes.get("recorder", {}).get("dataset_root", "~/micromani_datasets"),
@@ -170,6 +174,20 @@ class WebGatewayNode(Node):
         self._http.start()
         ui = "界面已就绪" if (static_dir / "index.html").is_file() else f"未找到前端 {static_dir}，只提供 /api"
         self.get_logger().info(f"Web 网关：http://{self.host}:{self.port}/（{ui}）")
+        self._compat_server = self._compat_http = None
+        if self.compat_port > 0:
+            compat = create_compat_app(self, cfg, wcfg, self.events, f"http://127.0.0.1:{self.port}", static_dir,
+                                       push_hz, on_browser_lost=lambda why: self.events.add("warn", f"旧界面：{why}"))
+            ccfg = dict(host=self.host, port=self.compat_port, log_level="warning", lifespan="off")
+            try:
+                ccfg_obj = uvicorn.Config(compat, timeout_graceful_shutdown=1, **ccfg)
+            except TypeError:
+                ccfg_obj = uvicorn.Config(compat, **ccfg)
+            self._compat_server = uvicorn.Server(ccfg_obj)
+            self._compat_http = threading.Thread(target=self._compat_server.run, name="web_gateway_compat",
+                                                 daemon=True)
+            self._compat_http.start()
+            self.get_logger().info(f"旧前端兼容层：http://{self.host}:{self.compat_port}/")
         self.events.add("info", "Web 网关已启动")
 
     # ------------------------------------------------------------ 订阅
@@ -379,7 +397,11 @@ class WebGatewayNode(Node):
 
     def destroy_node(self) -> bool:
         self._server.should_exit = True
+        if self._compat_server is not None:
+            self._compat_server.should_exit = True
         self._http.join(timeout=3.0)
+        if self._compat_http is not None:
+            self._compat_http.join(timeout=3.0)
         return super().destroy_node()
 
 
