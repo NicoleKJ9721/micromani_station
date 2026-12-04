@@ -19,9 +19,11 @@
 """
 from __future__ import annotations
 
+import json
 import signal
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +39,15 @@ from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
 from micromani_hw.runtime.manual import ManualCore, manual_config
+from micromani_hw.camera.v4l2ctl import CameraControls, CameraControlStore
+from micromani_hw.runtime.memory import MemoryStore
+from micromani_hw.runtime.origin import OriginStore
 from micromani_hw.settings import SettingsStore
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
                                       Previewer, create_app, web_config)
 from micromani_msgs.msg import (ArmState, CameraStatus, ForceStatus, GripperCommand, GripperState, RecorderStatus, SafetyStatus,
                                 TeleopStatus, XrState)
-from micromani_msgs.srv import Home, MoveAxes, SetDataset
+from micromani_msgs.srv import GripperMove, Home, JsonCall, MoveAxes, SetDataset
 from rcl_interfaces.srv import SetParameters
 from rclpy.parameter import Parameter
 
@@ -75,6 +80,9 @@ def _xr(msg: XrState) -> dict[str, Any]:
             "left": hand(msg.left), "right": hand(msg.right)}
 
 
+FORCE_BUF_LEN = 200 * 125                        # 200 Hz × 约 2 分钟（/api/force/*/stats|export 最多 120 s）
+
+
 class WebGatewayNode(Node):
     def __init__(self) -> None:
         super().__init__("web_gateway")
@@ -92,6 +100,8 @@ class WebGatewayNode(Node):
         self.hw_sides = list(cfg.arms)
 
         self._lock = threading.Lock()
+        self._force_lock = threading.Lock()
+        self._force_buf: dict[str, deque] = {}
         self._latest: dict[str, tuple[float, Any]] = {}
         self._prev_state: int | None = None
         self._prev_faults: set[str] = set()
@@ -114,7 +124,7 @@ class WebGatewayNode(Node):
             sub(GripperState, f"/{hw}/gripper/state", f"gripper/{hw}")
             sub(GripperCommand, f"/{hw}/gripper/command", f"grip_cmd/{hw}")
             self.create_subscription(WrenchStamped, f"/{hw}/force/wrench",
-                                     lambda m, k=f"force/{hw}": self._store(k, m), qos_profile_sensor_data)
+                                     lambda m, h=hw: self._on_wrench(h, m), qos_profile_sensor_data)
             sub(ForceStatus, f"/{hw}/force/status", f"force_status/{hw}")
 
         # 所有白名单服务的客户端在启动时建好（HTTP 线程里只调用、不创建，避免与执行器并发建实体）
@@ -131,7 +141,13 @@ class WebGatewayNode(Node):
         manual = ManualCore(cfg.arms, manual_config(cfg))
         self._group = group
         self._param_clients: dict[str, object] = {}
+        self._json_clients: dict[str, object] = {}
         settings = SettingsStore(cfg_path)
+        origins = OriginStore(settings.path.with_name("work_origin.json"))
+        camera_ctl = CameraControls(CameraControlStore(settings.path.with_name("camera_controls.json")),
+                                    {k: c.device for k, c in cfg.cameras.items()})
+        self._grip_move = {hw: self.create_client(GripperMove, f"/{hw}/gripper/move", callback_group=group)
+                           for hw in self.hw_sides}
 
         try:
             previewer = Previewer()
@@ -139,7 +155,8 @@ class WebGatewayNode(Node):
             previewer = None
             self.get_logger().warning("没有 OpenCV，相机预览不可用")
         app = create_app(self, web_config(cfg, recording, manual), self.events, static_dir, push_hz, previewer, preview_fps,
-                         manual=manual, settings=settings)
+                         manual=manual, settings=settings, origins=origins,
+                         camera_ctl=camera_ctl, memory=MemoryStore(settings.path.with_name("action_memory.json")))
         ucfg = dict(host=self.host, port=self.port, log_level="warning", lifespan="off")
         try:                                                  # 预览是长连接：退出时最多等 1 s
             server_cfg = uvicorn.Config(app, timeout_graceful_shutdown=1, **ucfg)
@@ -153,6 +170,19 @@ class WebGatewayNode(Node):
         self.events.add("info", "Web 网关已启动")
 
     # ------------------------------------------------------------ 订阅
+    def _on_wrench(self, hw: str, m: WrenchStamped) -> None:
+        self._store(f"force/{hw}", m)
+        f, q = m.wrench.force, m.wrench.torque
+        with self._force_lock:
+            self._force_buf.setdefault(hw, deque(maxlen=FORCE_BUF_LEN)).append(
+                (time.monotonic(), [f.x, f.y, f.z, q.x, q.y, q.z]))
+
+    def force_samples(self, hw, seconds):
+        cut = time.monotonic() - seconds
+        with self._force_lock:
+            buf = list(self._force_buf.get(hw, ()))
+        return [s for s in buf if s[0] >= cut]
+
     def _store(self, key: str, msg) -> None:
         now = time.monotonic()
         with self._lock:
@@ -278,8 +308,44 @@ class WebGatewayNode(Node):
         bad = [f"{name}：{r.reason}" for name, r in zip(params, fut.result().results) if not r.successful]
         return (False, "；".join(bad)) if bad else (True, "已生效")
 
+    def call_json(self, service, request, timeout_s):
+        cli = self._json_clients.get(service)
+        if cli is None:
+            cli = self._json_clients[service] = self.create_client(JsonCall, service, callback_group=self._group)
+        if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
+            return False, f"服务 {service} 不可用（对应节点未启动？）", None
+        done = threading.Event()
+        fut = cli.call_async(JsonCall.Request(request=json.dumps(request, ensure_ascii=False)))
+        fut.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout_s):
+            cli.remove_pending_request(fut)
+            return False, f"{service} 超时（{timeout_s:.0f} s）", None
+        res = fut.result()
+        try:
+            data = json.loads(res.data) if res.data else None
+        except ValueError:
+            data = res.data
+        return bool(res.success), str(res.message), data
+
+    def call_gripper_move(self, hw, opening_mm, force_pct, speed_pct, timeout_s):
+        cli = self._grip_move.get(hw)
+        if cli is None:
+            return False, f"没有臂 {hw}"
+        req = GripperMove.Request(opening_mm=float(opening_mm), force_percent=int(force_pct), speed_percent=int(speed_pct))
+        return self._call(cli, req, f"/{hw}/gripper/move", timeout_s)
+
     def call_probe(self, hw, timeout_s):
         return self.call_trigger(f"/{hw}/arm/probe", timeout_s)
+
+    def motion_status(self, hw):
+        now = time.monotonic()
+        with self._lock:
+            arm, grip = self._latest.get(f"arm/{hw}"), self._latest.get(f"gripper/{hw}")
+        arm_run = (bool(arm[1].group_running or any(arm[1].axis_running))
+                   if arm is not None and arm[1].online and now - arm[0] < 0.5 else None)
+        grip_state = (int(grip[1].grip_state)
+                      if grip is not None and grip[1].online and now - grip[0] < 0.5 else None)
+        return arm_run, grip_state
 
     def arm_feedback(self, hw):
         now = time.monotonic()

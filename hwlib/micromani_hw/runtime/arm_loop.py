@@ -243,6 +243,70 @@ class ArmLoop:
                 return fut
         return self.call_in_loop(_probe_params)
 
+    # ------------------------------------------------------------ 控制器参数写入（B-31）
+    def write_params(self, writes: Sequence[tuple[int, str, float]], save_rom: bool = False,
+                     expert: bool = False) -> Future:
+        """写 MC600 轴参数并回读校验。遥操作 / 急停锁存期间拒绝；目标轴运动中拒绝。
+        writes：(物理轴, 参数名, 值)。当量 / 信号电平 / 模拟量属“专家”参数（改了会改变单位或限位极性），须 expert=True。
+        save_rom=True 且全部校验通过才写 ROM（0xFE），否则断电恢复。"""
+        bad = ""
+        with self._lock:
+            if self._teleop_active:
+                bad = "遥操作 / 录制中不写参数"
+            elif self._gate_closed(self.clock()):
+                bad = "急停锁存或刚急停，不写参数"
+        try:
+            plan = [(int(a), p.Para[name], float(v)) for a, name, v in writes]
+        except KeyError as exc:
+            bad = bad or f"未知参数 {exc}"
+            plan = []
+        for a, para, v in plan:
+            if not 0 <= a < p.NUM_AXES:
+                bad = bad or f"物理轴 {a} 不存在"
+            elif para in EXPERT_PARAS and not expert:
+                bad = bad or f"{para.name} 是专家参数（会改变单位 / 限位极性），需要 expert"
+            elif para not in SAFE_PARAS and para not in EXPERT_PARAS:
+                bad = bad or f"{para.name} 不允许写"
+            elif para == p.Para.SIGNAL_LEVEL and (not float(v).is_integer() or not 0 <= v <= 0xFFFF):
+                bad = bad or "SIGNAL_LEVEL 须为 0–65535 的整数位掩码"
+        if not plan:
+            bad = bad or "没有要写的参数"
+        if bad:
+            fut: Future = Future()
+            fut.set_exception(PermissionError(bad) if "遥操作" in bad or "急停" in bad else ValueError(bad))
+            return fut
+        return self.call_in_loop(lambda c: self._do_write_params(c, plan, save_rom))
+
+    def _do_write_params(self, c: MC600Client, plan, save_rom: bool) -> dict:
+        moving = sorted({a for a, _, _ in plan if self._state.axis_running(a)})
+        if moving:
+            raise RuntimeError(f"物理轴 {moving} 正在运动，不写参数")
+        results, ok_all = [], True
+        for a, para, v in plan:
+            try:
+                if para == p.Para.SIGNAL_LEVEL:
+                    _old, rep = c.read_signal_level(a)
+                    c.write_signal_level(a, int(v), rep)
+                    back = float(c.read_signal_level(a)[0])
+                else:
+                    c.set_para(a, para, v)
+                    back = c.read_para(a, para)
+                ok = abs(back - v) <= 1e-4 * max(1.0, abs(v))       # 控制器存 float32
+            except Exception as exc:  # noqa: BLE001
+                back, ok = None, False
+                results.append({"axis": a, "param": para.name, "value": v, "readback": None, "ok": False,
+                                "error": str(exc)})
+                ok_all = False
+                continue
+            ok_all = ok_all and ok
+            results.append({"axis": a, "param": para.name, "value": v, "readback": back, "ok": ok})
+        saved = False
+        if save_rom and ok_all:
+            c.save_params()
+            saved = True
+        self.stats["param_writes"] = self.stats.get("param_writes", 0) + 1
+        return {"results": results, "all_ok": ok_all, "saved_rom": saved}
+
     # ------------------------------------------------------------ 串口线程
     def step(self) -> ArmSnapshot:
         now = self.clock()
@@ -463,3 +527,10 @@ def _probe_params(c: MC600Client) -> dict:
     except Exception as exc:  # noqa: BLE001
         out["inputs_raw"] = f"读取失败：{exc}"
     return out
+
+
+SAFE_PARAS = frozenset({p.Para.MAN_DIST, p.Para.HIGH_SPD, p.Para.LOW_SPD, p.Para.HOME_SPD, p.Para.ACC,
+                        p.Para.BACKLASH, p.Para.COMP_SPEED, p.Para.COMP_ZERO, p.Para.SOFT_NEG_LIMIT,
+                        p.Para.SOFT_POS_LIMIT})
+EXPERT_PARAS = frozenset({p.Para.PULSE_EQUIV, p.Para.ENCODER_EQUIV, p.Para.SIGNAL_LEVEL, p.Para.ANALOG_EN,
+                          p.Para.ANALOG_ZERO})

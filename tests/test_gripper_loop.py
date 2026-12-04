@@ -219,3 +219,13 @@ def test_uninitialized_reported():
     loop = GripperLoop(PGEAGripper(LoopbackTransport(sim.feed), slave=1), clock=clock)
     snap = loop.step()
     assert snap.online and not snap.initialized and snap.grip_state == 255
+
+
+def test_manual_submit_refused_during_teleop():
+    loop = make()[0]
+    assert loop.manual_submit(GripperCommand(5.0, 30, 50)) == ""
+    loop.set_teleop_active(True)
+    assert "遥操作" in loop.manual_submit(GripperCommand(5.0, 30, 50))
+    loop.set_teleop_active(False)
+    loop.set_estop_latched(True)
+    assert "拒" in loop.manual_submit(GripperCommand(5.0, 30, 50))

@@ -1,0 +1,7 @@
+# 手动夹爪开合（网页“夹爪”卡 / 设置页）。/<hw>/gripper/move —— 遥操作 / 录制中、急停锁存、断使能、未初始化时拒绝。
+float64 opening_mm
+uint8 force_percent            # 20–100（PGEA 下限 20）
+uint8 speed_percent            # 1–100
+---
+bool success
+string message

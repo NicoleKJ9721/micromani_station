@@ -9,3 +9,6 @@ ros2_ws/log/
 web/frontend/node_modules/
 web/frontend/*.tsbuildinfo
 config/overrides.yaml
+config/work_origin.json
+config/camera_controls.json
+config/action_memory.json

@@ -22,6 +22,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetDataset.srv"
   "srv/MoveAxes.srv"
   "srv/Home.srv"
+  "srv/GripperMove.srv"
+  "srv/JsonCall.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
 

@@ -11,6 +11,8 @@
   服务  /<side>/arm/move             micromani_msgs/MoveAxes（手动绝对移动，物理轴；只在 ARMED）
   服务  /<side>/arm/home             micromani_msgs/Home（控制器回零 0xA1，HOME_SPD 参数速度；只在 ARMED）
   服务  /<side>/arm/probe            std_srvs/Trigger（只读：全部轴参数 + 输入口，message 为 JSON；遥操作中拒绝）
+  服务  /<side>/arm/write_params     micromani_msgs/JsonCall（写轴参数并回读校验；{"writes":[[轴,参数名,值]],
+                                     "save_rom":bool,"expert":bool}；遥操作 / 急停 / 轴运动中拒绝）
 
 所有串口访问都在 ArmLoop 的循环线程里；回调只放请求、等结果。
 执行器为多线程：会阻塞等待的服务（set_closed_loop）放在单独回调组，不会拖住急停 / 安全状态回调（Round 5 评审）。
@@ -35,7 +37,7 @@ from micromani_hw.runtime import ArmLoop, ArmLoopConfig, ArmSnapshot, Target
 from micromani_hw.transport import SerialTransport
 from micromani_drivers.live_params import attach_live_params, positive6
 from micromani_msgs.msg import ArmState, ArmTarget, SafetyStatus
-from micromani_msgs.srv import Home, MoveAxes
+from micromani_msgs.srv import Home, JsonCall, MoveAxes
 
 TELEOP_STATES = (SafetyStatus.TELEOP, SafetyStatus.RECORDING)
 
@@ -97,6 +99,7 @@ class MC600Node(Node):
         self.create_service(MoveAxes, f"{ns}/move", self._srv_move, callback_group=slow)
         self.create_service(Home, f"{ns}/home", self._srv_home, callback_group=slow)
         self.create_service(Trigger, f"{ns}/probe", self._srv_probe, callback_group=slow)
+        self.create_service(JsonCall, f"{ns}/write_params", self._srv_write_params, callback_group=slow)
 
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.loop.run, args=(1.0 / self.rate_hz, self._stop, self._publish),
@@ -163,6 +166,21 @@ class MC600Node(Node):
 
     def _srv_home(self, req, resp):
         return self._wait(self.loop.home(int(req.axis_mask)), resp, 3.0)
+
+    def _srv_write_params(self, req, resp):
+        try:
+            r = json.loads(req.request or "{}")
+            fut = self.loop.write_params([tuple(w) for w in r.get("writes", [])], bool(r.get("save_rom", False)),
+                                         bool(r.get("expert", False)))
+            out = fut.result(timeout=5.0)
+            resp.success, resp.data = bool(out["all_ok"]), json.dumps(out, ensure_ascii=False)
+            resp.message = ("全部写入并回读一致" + ("，已存 ROM" if out["saved_rom"] else "（未存 ROM，断电恢复）")
+                            if out["all_ok"] else "部分参数写入失败或回读不一致")
+        except Exception as exc:  # noqa: BLE001
+            resp.success, resp.message, resp.data = False, str(exc) or type(exc).__name__, ""
+        if resp.success or resp.data:
+            self.get_logger().warning(f"控制器参数写入：{req.request} → {resp.message}")
+        return resp
 
     def _srv_probe(self, _req, resp):
         return self._wait(self.loop.probe(), resp, 5.0, lambda d: json.dumps(d, ensure_ascii=False))

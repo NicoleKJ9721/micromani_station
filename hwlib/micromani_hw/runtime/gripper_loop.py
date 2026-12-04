@@ -130,6 +130,13 @@ class GripperLoop:
             self.stats["commands_accepted"] += 1
             return True
 
+    def manual_submit(self, cmd: GripperCommand) -> str:
+        """网页手动开合（B-31）：遥操作 / 录制中夹爪归遥操作所有，拒绝；其余同 submit。返回空串 = 已接受。"""
+        with self._lock:
+            if self._teleop_active:
+                return "遥操作 / 录制中，夹爪由手柄控制"
+        return "" if self.submit(cmd) else "急停锁存、断使能或过热保护中，指令被拒"
+
     def request_disable(self) -> None:
         self._disable_req.set()
 

@@ -122,8 +122,10 @@ def make_source(cfg: CameraConfig, seed: int = 0):
 
 
 class CameraWorker:
-    def __init__(self, cfg: CameraConfig, seed: int = 0, reconnect_s: float = 2.0, ring_path=None) -> None:
+    def __init__(self, cfg: CameraConfig, seed: int = 0, reconnect_s: float = 2.0, ring_path=None,
+                 on_open=None) -> None:
         self.cfg, self.seed, self.reconnect_s = cfg, seed, reconnect_s
+        self.on_open = on_open                    # 打开真相机后回调（下发保存的 V4L2 控件，B-31）
         self.ring = RingWriter(cfg.key, cfg.width, cfg.height, 3, cfg.slots(), ring_path)
         self._stop = threading.Event()
         self._times: deque[float] = deque(maxlen=120)
@@ -153,6 +155,11 @@ class CameraWorker:
                     src = make_source(self.cfg, self.seed)
                     src.open()
                     self.error = ""
+                    if self.on_open is not None and self.cfg.device != "sim":
+                        try:
+                            self.on_open(self.cfg)
+                        except Exception as exc:  # noqa: BLE001
+                            self.error = f"相机控件下发失败：{exc}"
                 except Exception as exc:  # noqa: BLE001
                     self.error, self.online, src = str(exc), False, None
                     self.reconnects += 1

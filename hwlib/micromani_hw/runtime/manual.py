@@ -130,6 +130,33 @@ class ManualCore:
         self._ref[(arm, axis)] = (now, target)
         return JogPlan(True, f"{name} 移动到 {target:.4f} {unit}", pos, 1 << phys, vel, target)
 
+    def plan_move_all(self, arm: str, targets: list[float | None], speed_scale: float, state: int,
+                      cmd_pos: list[float] | None, state_age_s: float, now: float) -> JogPlan:
+        """多轴同时绝对定位（回工作原点）：None 的轴不动；每轴用默认速度 × speed_scale；任一轴越软限位整体拒绝。"""
+        bad = self.gate(arm, state)
+        if bad:
+            self.forget(arm)
+            return JogPlan(False, bad)
+        if cmd_pos is None or len(cmd_pos) != AXES or state_age_s > self.cfg.arm_state_timeout_s:
+            return JogPlan(False, f"{arm} 滑台状态不新鲜（{state_age_s:.1f} s），不移动")
+        if not 0 < speed_scale <= 1:
+            return JogPlan(False, "速度比例须在 (0, 1]")
+        a = self.arms[arm]
+        pos, vel, mask, names = [0.0] * AXES, [0.0] * AXES, 0, []
+        for i, t in enumerate(targets):
+            if t is None or not a.enabled_axes[i]:
+                continue
+            if not a.soft_min[i] - 1e-9 <= t <= a.soft_max[i] + 1e-9:
+                return JogPlan(False, f"{SEMANTIC_NAMES[i]} 目标 {t:.4f} {SEMANTIC_UNITS[i]} 超出软限位，已拒绝")
+            phys = a.axis_map[i]
+            pos[phys], vel[phys] = t * a.axis_sign[i], self.cfg.default_speed[i] * speed_scale
+            mask |= 1 << phys
+            names.append(SEMANTIC_NAMES[i])
+            self._ref[(arm, i)] = (now, t)
+        if not mask:
+            return JogPlan(False, "没有可移动的轴")
+        return JogPlan(True, "移动：" + "、".join(names), pos, mask, vel)
+
     def plan_home(self, arm: str, semantic_mask: int, state: int) -> tuple[bool, str, int]:
         bad = self.gate(arm, state)
         if bad:

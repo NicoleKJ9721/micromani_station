@@ -37,6 +37,10 @@ class FakeBackend:
         return (True, f"数据集 {name} 就绪")
 
     feedback = ([0.0] * 6, 0.05, 2)                      # 指令位置、年龄、安全状态（2 = ARMED）
+    motion = (False, 1)                                  # (滑台在动？, 夹爪 grip_state)
+
+    def motion_status(self, hw):
+        return self.motion
 
     def arm_feedback(self, hw):
         return self.feedback
@@ -54,6 +58,20 @@ class FakeBackend:
     def call_set_params(self, node, params, timeout_s):
         self.calls.append((f"params:{node}:{sorted(params)}", timeout_s))
         return self.param_reply if node != "hkvl_hw_right" else (False, "节点未运行")
+
+    samples: dict = {}
+    json_reply = (True, "全部写入并回读一致", {"all_ok": True})
+
+    def call_json(self, service, request, timeout_s):
+        self.calls.append((f"json:{service}:{request}", timeout_s))
+        return self.json_reply
+
+    def force_samples(self, hw, seconds):
+        return [x for x in self.samples.get(hw, []) if x[0] >= 10.0 - seconds]
+
+    def call_gripper_move(self, hw, opening_mm, force_pct, speed_pct, timeout_s):
+        self.calls.append((f"gmove:{hw}:{opening_mm}:{force_pct}:{speed_pct}", timeout_s))
+        return self.reply
 
     def call_probe(self, hw, timeout_s):
         self.calls.append((f"probe:{hw}", timeout_s))
@@ -101,7 +119,7 @@ def test_actions_are_whitelisted_and_logged(rig):
     assert client.post("/api/gripper/hw_left/initialize").json()["success"]
     assert client.post("/api/arm/hw_right/stop").json()["success"]
     assert backend.calls == [("/safety/arm", 3.0), ("/hw_left/gripper/initialize", 12.0), ("/hw_right/arm/stop", 3.0)]
-    for bad in ("/api/safety/shutdown", "/api/gripper/hw_left/move", "/api/gripper/hw_mid/enable", "/api/arm/hw_left/estop2"):
+    for bad in ("/api/safety/shutdown", "/api/gripper/hw_left/reboot", "/api/gripper/hw_mid/enable", "/api/arm/hw_left/estop2"):
         assert client.post(bad).status_code == 404
     assert len(backend.calls) == 3                                    # 白名单外的请求根本不调服务
     texts = [e["text"] for e in events.items()]
@@ -262,3 +280,139 @@ def test_settings_routes(tmp_path, monkeypatch):
 def test_settings_absent_without_store(rig):
     client, _, _ = rig
     assert client.get("/api/settings").status_code == 404
+
+
+def test_origin_and_gripper_routes(tmp_path):
+    from micromani_hw.runtime.origin import OriginStore
+    cfg = load(ROOT / "config" / "sides.yaml")
+    manual = ManualCore(cfg.arms, manual_config(cfg))
+    backend, events = FakeBackend(), EventLog()
+    origins = OriginStore(tmp_path / "work_origin.json")
+    client = TestClient(create_app(backend, web_config(cfg, False, manual), events, None, manual=manual, origins=origins))
+    backend.reply = (True, "好")
+    assert client.post("/api/origin/hw_left/goto", json={}).json()["success"] is False     # 还没记录
+    backend.feedback = ([1.0, 2.0, 3.0, 0.0, 0.0, 0.5], 0.05, 2)
+    r = client.post("/api/origin/hw_left/record").json()
+    assert r["success"] and r["origin"]["current"] == [1.0, 2.0, 3.0, 0.0, 0.0, 0.5]
+    backend.feedback = ([0.0] * 6, 0.05, 2)
+    r = client.post("/api/origin/hw_left/goto", json={"speed_scale": 0.5}).json()
+    assert r["success"], r
+    assert backend.calls[-1][0] == "move:hw_left:63:[1.0, 2.0, 3.0, 0.0, 0.0, 0.5]"
+    backend.feedback = ([0.0] * 6, 0.05, 3)                                               # 遥操作中
+    assert not client.post("/api/origin/hw_left/goto", json={}).json()["success"]
+    assert not client.post("/api/origin/hw_left/restore").json()["success"]              # 没有上一个
+    assert client.post("/api/origin/hw_left/clear").json()["success"]
+    assert client.post("/api/origin/hw_left/restore").json()["success"]
+    assert client.get("/api/origin").json()["hw_left"]["current"][0] == 1.0
+    assert client.post("/api/origin/hw_left/bogus").status_code == 404
+    r = client.post("/api/gripper/hw_right/move", json={"opening_mm": 4.5, "force_pct": 30, "speed_pct": 40}).json()
+    assert r["success"] and backend.calls[-1][0] == "gmove:hw_right:4.5:30:40"
+    assert client.post("/api/gripper/hw_right/move", json={"opening_mm": 12}).status_code == 422
+
+
+def test_force_stats_and_export(rig):
+    client, backend, _ = rig
+    backend.samples = {"hw_left": [(10.0 - 0.01 * i, [1.0 + (i % 2), 0.0, -2.0, 0.001, 0.0, 0.0]) for i in range(400)][::-1]}
+    d = client.get("/api/force/hw_left/stats", params={"seconds": 2}).json()
+    assert d["n"] == 201 and abs(d["rate_hz"] - 100.0) < 1.0
+    fx = d["channels"]["Fx"]
+    assert abs(fx["mean"] - 1.5) < 0.01 and fx["p2p"] == 1.0 and abs(fx["std"] - 0.5) < 0.01
+    assert d["channels"]["Fz"]["mean"] == -2.0
+    assert client.get("/api/force/hw_right/stats").json()["n"] == 0
+    assert client.get("/api/force/hw_left/stats", params={"seconds": 500}).status_code == 400
+    r = client.get("/api/force/hw_left/export.csv", params={"seconds": 1})
+    lines = r.text.strip().splitlines()
+    assert r.headers["content-type"].startswith("text/csv") and lines[0].startswith("t_s,Fx_N")
+    assert len(lines) == 102 and lines[1].startswith("0.0000,")
+
+
+def test_camera_control_routes(tmp_path):
+    from micromani_hw.camera.v4l2ctl import CameraControls, CameraControlStore
+    from test_v4l2ctl import FakeV4L2
+    cfg = load(ROOT / "config" / "sides.yaml")
+    run = FakeV4L2()
+    ctl = CameraControls(CameraControlStore(tmp_path / "c.json"), {"global": "/dev/video0", "wrist_left": "sim"}, run)
+    backend, events = FakeBackend(), EventLog()
+    client = TestClient(create_app(backend, web_config(cfg), events, None, camera_ctl=ctl))
+    d = client.get("/api/camera/global/controls").json()
+    assert d["success"] and any(c["name"] == "gain" for c in d["controls"])
+    r = client.post("/api/camera/global/controls", json={"values": {"gain": 20}}).json()
+    assert r["success"] and r["saved"] == {"gain": 20}
+    assert not client.post("/api/camera/global/controls", json={"values": {"gain": 999}}).json()["success"]
+    assert client.post("/api/camera/global/controls/reset").json()["saved"] == {}
+    assert client.get("/api/camera/wrist_left/controls").status_code == 409
+    assert client.get("/api/camera/nope/controls").status_code == 404
+
+
+def test_arm_params_route(rig):
+    client, backend, events = rig
+    r = client.post("/api/arm/hw_left/params", json={"writes": [{"axis": 0, "param": "HIGH_SPD", "value": 7.5}],
+                                                     "save_rom": True}).json()
+    assert r["success"] and r["data"] == {"all_ok": True}
+    assert backend.calls[-1] == ("json:/hw_left/arm/write_params:{'writes': [[0, 'HIGH_SPD', 7.5]], "
+                                 "'save_rom': True, 'expert': False}", 7.0)
+    assert any("写控制器参数" in e["text"] for e in events.items())
+    assert client.post("/api/arm/hw_left/params", json={"writes": []}).status_code == 422
+    assert client.post("/api/arm/hw_left/params", json={"writes": [{"axis": 6, "param": "ACC", "value": 1}]}).status_code == 422
+
+
+def _wait(pred, timeout=5.0):
+    import time as _t
+    t0 = _t.monotonic()
+    while _t.monotonic() - t0 < timeout:
+        if pred():
+            return True
+        _t.sleep(0.02)
+    return False
+
+
+def test_memory_record_and_replay(tmp_path, monkeypatch):
+    from micromani_hw.runtime.memory import MemoryStore
+    from micromani_hw.web import gateway as gw
+    monkeypatch.setattr(gw, "REPLAY_SETTLE_S", 0.01)
+    monkeypatch.setattr(gw, "REPLAY_POLL_S", 0.005)
+    cfg = load(ROOT / "config" / "sides.yaml")
+    manual = ManualCore(cfg.arms, manual_config(cfg))
+    backend, events = FakeBackend(), EventLog()
+    mem = MemoryStore(tmp_path / "action_memory.json")
+    client = TestClient(create_app(backend, web_config(cfg, False, manual), events, None, manual=manual, memory=mem))
+    assert client.post("/api/memory/record/stop", json={}).json()["success"] is False
+    assert client.post("/api/memory/record/start", json={"name": " 取件 "}).json()["success"]
+    assert client.post("/api/memory/record/start", json={"name": "二"}).json()["success"] is False
+    assert client.post("/api/manual/hw_left/jog", json={"axis": 2, "delta": 0.02}).json()["success"]
+    assert client.post("/api/manual/hw_left/goto", json={"axis": 0, "target": 0.5}).json()["success"]
+    assert client.post("/api/gripper/hw_left/move", json={"opening_mm": 3, "force_pct": 30, "speed_pct": 50}).json()["success"]
+    backend.reply = (False, "被拒")
+    assert client.post("/api/manual/hw_left/goto", json={"axis": 1, "target": 0.5}).json()["success"] is False
+    backend.reply = (True, "好")
+    assert client.get("/api/memory").json()["recording"] == {"name": "取件", "steps": 3}
+    r = client.post("/api/memory/record/stop", json={"save": True}).json()
+    assert r["success"] and "3 步" in r["message"]
+    m = client.get("/api/memory").json()["memories"]
+    assert m[0]["name"] == "取件" and m[0]["steps"] == 3 and m[0]["arms"] == ["hw_left"]
+    assert MemoryStore(tmp_path / "action_memory.json").get(1)["steps"][0] == \
+        {"op": "goto", "hw": "hw_left", "axis": 2, "target": 0.02, "speed": 0.0}      # 点动存成绝对目标
+
+    backend.feedback = ([0.0] * 6, 0.05, 1)                                        # 未上电：拒绝回放
+    assert client.post("/api/memory/1/replay").json()["success"] is False
+    backend.feedback = ([0.0] * 6, 0.05, 2)
+    manual.forget("hw_left")
+    n0 = len(backend.calls)
+    assert client.post("/api/memory/1/replay").json()["success"]
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "done")
+    done = [c[0] for c in backend.calls[n0:]]
+    assert done[0].startswith("move:hw_left:4:") and done[1].startswith("move:hw_left:1:") and len(done) == 3
+    assert client.get("/api/memory").json()["memories"][0]["steps"] == 3                # 回放不追加记录
+
+    backend.motion = (True, 1)                                                     # 一直在动 → 停止
+    assert client.post("/api/memory/1/replay").json()["success"]
+    assert client.post("/api/memory/1/replay").json()["success"] is False           # 已在回放
+    assert client.delete("/api/memory/1").json()["success"] is False
+    assert client.post("/api/memory/1/stop").json()["success"]
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "stopped")
+    backend.motion = (None, None)                                                  # 状态不新鲜 → 中止
+    assert client.post("/api/memory/1/replay").json()["success"]
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "aborted")
+    assert "不新鲜" in client.get("/api/memory").json()["replay"]["message"]
+    assert client.delete("/api/memory/1").json()["success"]
+    assert client.post("/api/memory/1/replay").status_code == 404

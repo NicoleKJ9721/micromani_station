@@ -9,6 +9,7 @@
   服务  /<side>/gripper/enable       std_srvs/Trigger
   服务  /<side>/gripper/initialize   std_srvs/Trigger（预检 + 下发后立即返回循环，状态照常发布；服务线程等完成）
   服务  /<side>/gripper/clear_error  std_srvs/Trigger
+  服务  /<side>/gripper/move         micromani_msgs/GripperMove（网页手动开合；遥操作中 / 未初始化时拒绝）
 
 执行器为多线程：会阻塞等待的服务（enable / initialize / clear_error）放在单独回调组，
 不会拖住 disable 与安全状态回调（Round 5 评审）。启动时读 0x050F 同步断使能锁存。
@@ -32,8 +33,10 @@ from micromani_hw.runtime import GripperCommand as Cmd
 from micromani_hw.runtime import GripperLoop, GripperLoopConfig, GripperSnapshot
 from micromani_hw.transport import SerialTransport
 from micromani_msgs.msg import GripperCommand, GripperState, SafetyStatus
+from micromani_msgs.srv import GripperMove
 
 TELEOP_STATES = (SafetyStatus.TELEOP, SafetyStatus.RECORDING)
+MAX_OPENING_MM = 10.0                      # PGEA-5-1 单边 5 mm → 开口 0–10 mm（同 web gripper_max_mm）
 
 
 class PGEANode(Node):
@@ -70,6 +73,7 @@ class PGEANode(Node):
         self.create_subscription(GripperCommand, f"{ns}/command", self._on_command, latest)
         self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
         self.create_service(Trigger, f"{ns}/disable", self._srv_disable)
+        self.create_service(GripperMove, f"{ns}/move", self._srv_move)
         slow = MutuallyExclusiveCallbackGroup()                 # 阻塞服务单独成组
         self.create_service(Trigger, f"{ns}/enable", self._call_srv(lambda g: g.enable(), "已使能"),
                             callback_group=slow)
@@ -89,6 +93,17 @@ class PGEANode(Node):
     def _on_safety(self, msg: SafetyStatus) -> None:
         self.loop.set_teleop_active(msg.state in TELEOP_STATES)
         self.loop.set_estop_latched(msg.state == SafetyStatus.ESTOP_LATCHED)
+
+    def _srv_move(self, req, resp):
+        s = self._last_snap
+        o, f, v = float(req.opening_mm), int(req.force_percent), int(req.speed_percent)
+        bad = ("夹爪离线" if s is None or not s.online else "夹爪未初始化" if not s.initialized
+               else "夹爪未使能" if not s.enabled else "")
+        if not bad and not (0.0 <= o <= MAX_OPENING_MM and 20 <= f <= 100 and 1 <= v <= 100):
+            bad = f"参数越界：开口 0–{MAX_OPENING_MM:g} mm、力 20–100 %、速度 1–100 %"
+        bad = bad or self.loop.manual_submit(Cmd(o, f, v))
+        resp.success, resp.message = not bad, bad or f"开口 → {o:.3f} mm（力 {f} %，速度 {v} %）"
+        return resp
 
     def _srv_disable(self, _req, resp):
         self.loop.request_disable()

@@ -17,8 +17,9 @@ import rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 
-from micromani_hw.config import CAMERA_KEYS, load
+from micromani_hw.config import CAMERA_KEYS, load, overrides_path
 from micromani_hw.camera.source import CameraWorker
+from micromani_hw.camera.v4l2ctl import CameraControlStore, set_controls
 from micromani_msgs.msg import CameraStatus
 
 
@@ -30,18 +31,30 @@ class CameraNode(Node):
         if not cfg_path.is_file():
             raise RuntimeError(f"camera_node：找不到配置文件 {cfg_path}（参数 config）")
         cams = load(cfg_path).cameras
+        self._controls_path = overrides_path(cfg_path).with_name("camera_controls.json")
         self.workers: dict[str, CameraWorker] = {}
         for i, key in enumerate(CAMERA_KEYS):
             c = cams.get(key)
             if c is None or not c.connected or (only and key not in only):
                 continue
-            self.workers[key] = CameraWorker(c, seed=i).start()
+            self.workers[key] = CameraWorker(c, seed=i, on_open=self._apply_controls).start()
             self.get_logger().info(f"相机 {key}：{c.device}，{c.width}×{c.height} @ {c.fps:g} Hz，帧环 {c.slots()} 槽")
         if not self.workers:
             self.get_logger().warning("没有已接入的相机（sides.yaml cameras.*.device 全为空）")
         self.pubs = {k: self.create_publisher(CameraStatus, f"/camera/{k}/status", 10) for k in self.workers}
         self._prev_online: dict[str, bool] = {}
         self.create_timer(0.5, self._publish)
+
+    def _apply_controls(self, c) -> None:
+        """相机（重新）打开后，下发网页保存的控件值（camera_controls.json，每次现读）。"""
+        values = CameraControlStore(self._controls_path).get(c.key)
+        if not values:
+            return
+        errors = set_controls(c.device, values)
+        if errors:
+            self.get_logger().warning(f"相机 {c.key} 控件下发部分失败：{'；'.join(errors)}")
+        else:
+            self.get_logger().info(f"相机 {c.key} 已下发保存的控件：{values}")
 
     def _publish(self) -> None:
         stamp = self.get_clock().now().to_msg()

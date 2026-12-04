@@ -155,3 +155,47 @@ def test_goto_absolute_ignores_step_but_not_soft_limit():
     assert c.plan_jog("hw_left", 1, 0.5, 0.0, ARMED, [0.0] * 6, 0.0, 0.5).semantic_target == 30.5   # 基准 = 定位目标
     assert "软限位" in c.plan_goto("hw_left", 1, 40.0, 0.0, ARMED, [0.0] * 6, 0.0, 0.0).message
     assert not c.plan_goto("hw_left", 1, 1.0, 0.0, READY, [0.0] * 6, 0.0, 0.0).ok
+
+
+def test_move_all_to_origin():
+    c = core(axis_map=(1, 0, 2, 3, 4, 5), enabled=(True, True, True, True, True, False))
+    p = c.plan_move_all("hw_left", [1.0, 2.0, None, 0.0, 0.0, 3.0], 0.5, ARMED, [0.0] * 6, 0.0, 0.0)
+    assert p.ok and p.axis_mask == (1 << 1) | (1 << 0) | (1 << 3) | (1 << 4)   # Yaw 未启用、Z 为 None 不动
+    assert p.position[1] == 1.0 and p.position[0] == 2.0 and p.velocity[1] == 0.25
+    assert "软限位" in c.plan_move_all("hw_left", [30.0] + [None] * 5, 1, ARMED, [0.0] * 6, 0.0, 0.0).message
+    assert not c.plan_move_all("hw_left", [0.0] * 6, 1, READY, [0.0] * 6, 0.0, 0.0).ok
+    assert not c.plan_move_all("hw_left", [None] * 6, 1, ARMED, [0.0] * 6, 0.0, 0.0).ok
+
+
+def test_origin_store_record_restore_clear(tmp_path):
+    from micromani_hw.runtime.origin import OriginStore
+    st = OriginStore(tmp_path / "work_origin.json")
+    st.record("hw_left", [1, 2, 3, 4, 5, 6])
+    st.record("hw_left", [0, 0, 0, 0, 0, 1])
+    assert st.get("hw_left")["current"][5] == 1 and st.get("hw_left")["previous"][0] == 1
+    st.restore("hw_left")
+    assert st.get("hw_left")["current"][0] == 1
+    st2 = OriginStore(tmp_path / "work_origin.json")                       # 落盘后能读回
+    assert st2.get("hw_left")["current"][0] == 1
+    st2.clear("hw_left")
+    assert st2.get("hw_left")["current"] is None and st2.get("hw_left")["previous"][0] == 1
+    with pytest.raises(ValueError):
+        OriginStore(tmp_path / "x.json").restore("hw_right")
+
+
+def test_loop_write_params_readback_and_gates():
+    loop, sim, _ = make_loop()
+    out = run(loop, loop.write_params([(0, "HIGH_SPD", 7.5), (1, "SOFT_POS_LIMIT", 20.0)]))
+    assert out["all_ok"] and not out["saved_rom"]
+    assert sim.params[0][p.Para.HIGH_SPD] == 7.5 and out["results"][1]["readback"] == 20.0
+    with pytest.raises(ValueError, match="专家"):
+        loop.write_params([(0, "PULSE_EQUIV", 0.001)]).result(timeout=0)
+    with pytest.raises(ValueError, match="未知参数"):
+        loop.write_params([(0, "NOPE", 1)]).result(timeout=0)
+    with pytest.raises(ValueError, match="不允许"):
+        loop.write_params([(0, "RESERVED", 1)]).result(timeout=0)
+    out = run(loop, loop.write_params([(2, "SIGNAL_LEVEL", 0x47)], expert=True, save_rom=True))
+    assert out["all_ok"] and out["saved_rom"] and out["results"][0]["readback"] == 0x47
+    loop.set_teleop_active(True)
+    with pytest.raises(PermissionError):
+        loop.write_params([(0, "HIGH_SPD", 5.0)]).result(timeout=0)

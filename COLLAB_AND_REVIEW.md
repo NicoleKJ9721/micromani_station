@@ -296,7 +296,7 @@ micromani_station/
 | `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `DONE`（Round 16；真机到后填设备路径并验证）|
 | `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `DONE`（Round 16；真机到后填设备路径并验证）|
 | `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 绝对定位 / 回零 / 读控制器参数。 | `DONE`（Round 17；真机首次回零前须核对原点开关）|
-| `B-31` | **P1（M5）** | web & 各节点参数 | “硬件设置”页：按旧平台设置页逐卡补齐参数设置与调试功能（清单见五-C），overrides.yaml 持久化 + 参数快照。 | `PARTIAL`（Round 18：框架 + 遥操作 / 安全 / 六维力 / 手动 / 轴映射与软限位 / 驱动 / 夹爪 / 录制 47 项参数；工作原点、夹爪手动、相机 V4L2 控件、力统计导出、MC600 控制器参数写入待做） |
+| `B-31` | **P1（M5）** | web & 各节点参数 | “硬件设置”页：按旧平台设置页逐卡补齐参数设置与调试功能（清单见五-C），overrides.yaml 持久化 + 参数快照。 | `PARTIAL`（Round 18：框架 + 47 项参数；Round 19：工作原点、夹爪手动开合、相机 V4L2 控件、力统计 / CSV 导出、MC600 控制器参数写入（回读校验）、动作记忆与回放——**后端 + HTTP API 完成**；网页端按用户意见暂不改，待用户决定前端方案（可能沿用旧平台界面风格）） |
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃已完成；数据集页与质检待做） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
@@ -1115,3 +1115,21 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - 测试：`test_settings.py`（合并、白名单、类型范围、交叉校验、只写差异、快照、禁用时拒写、遥操作在线修改释放离合并重新取参考、HKVL 在线修改）、`test_gateway` 设置路由、launch 测试真实节点热更新 / 需重启 / 交叉校验 / 快照往返。全部测试 242 passed。
 
 **下一步（B-31 第二部分）**：工作原点（记录 / 恢复 / 相对显示）、夹爪手动开合与力速度、相机 V4L2 控件（曝光 / 增益 / 白平衡）、六维力统计与曲线导出、MC600 控制器参数读写（非遥操作、回读校验）、动作记录回放。
+
+### [2026-12-04] `[Opus 5.5]` Round 19：B-31 第二部分——只做后端（用户：前端暂不改，后面再考虑）
+
+**用户意见**：优先做后端；前端更习惯旧平台的界面，先别改。→ 本轮网页文件一律未动（本地改过的网页草稿未部署），只交付后端 + HTTP API，前端方案等用户决定后再接。
+
+**做了什么（全部有单元测试 + launch 真节点测试）**
+- 工作原点 `runtime/origin.py`：`POST /api/origin/{hw}/record|restore|clear|goto`、`GET /api/origin`。记录当前语义位置，保留上一个（恢复 = 交换），存 `config/work_origin.json`（不进 git）。回原点走 `ManualCore.plan_move_all`：只在 ARMED、整体越软限位即拒绝（不截断）、速度 = 默认速度 × speed_scale。
+- 夹爪手动开合：新 `GripperMove.srv` + `/<hw>/gripper/move`；`pgea_node` 检查在线 / 已初始化 / 已使能 / 范围（0–10 mm、力 20–100、速度 1–100）；`GripperLoop.manual_submit` 遥操作中拒绝。`POST /api/gripper/{hw}/move`。
+- 相机 V4L2 控件 `camera/v4l2ctl.py`：解析 `v4l2-ctl --list-ctrls-menus`，按“先开关类（自动曝光 / 自动白平衡）后数值”顺序设置；范围 / 菜单校验，设置失败的不保存；保存到 `config/camera_controls.json`，相机节点打开设备后自动重放。`GET/POST /api/camera/{key}/controls`、`/reset`；模拟或未连接相机返回 409。
+- 六维力统计 / 导出：网关缓存 120 s 原始 wrench；`GET /api/force/{hw}/stats?seconds=`（每通道均值 / 标准差 / 最小 / 最大 / 峰峰值 + 实际采样率）、`GET /api/force/{hw}/export.csv?seconds=`。
+- MC600 控制器参数写入：新通用 `JsonCall.srv`；`/<hw>/arm/write_params` → `ArmLoop.write_params`：遥操作 / 录制中、急停锁存或刚急停、目标轴运动中一律拒绝；白名单 MAN_DIST / HIGH_SPD / LOW_SPD / HOME_SPD / ACC / BACKLASH / COMP_SPEED / COMP_ZERO / 软限位；PULSE_EQUIV / ENCODER_EQUIV / SIGNAL_LEVEL / ANALOG_* 是“专家参数”（会改变单位或限位极性），须 `expert=true`；SIGNAL_LEVEL 经 `read/write_signal_level` 保留原表示；每项写后回读比对（float32 容差）；`save_rom=true` 且全部一致才写 ROM（0xFE），否则断电恢复。`POST /api/arm/{hw}/params`。
+- 动作记忆与回放 `runtime/memory.py`（对应旧平台 ManualControlPanel“动作记忆与回放”）：`/api/memory/record/start|stop` 记录网页下发**成功**的手动动作（点动存成点动后的**绝对**目标、绝对定位、回零、回原点、夹爪开合）；`/api/memory/{id}/replay|pause|resume|stop`、`DELETE /api/memory/{id}`。回放后台线程逐条经同一套规划与门控（只在 ARMED、越软限位拒绝、驱动再查），每条下发后等 `axis_running` / 夹爪 `grip_state` 静止（滑台 60 s、夹爪 15 s 超时），任一步被拒 / 超时 / 状态不新鲜即中止；停止不撤回已下发动作（要立刻停住用急停 / 停止滑台）；回放中的动作不再被记录。存 `config/action_memory.json`（不进 git）。
+- 网关：jog / goto / home / 夹爪 / 回原点抽成共用的 `op_*`，路由与回放走同一条门控路径。
+
+**测试**：新增 `test_v4l2ctl.py`；`test_gateway` 增加原点 / 夹爪 / 力统计导出 / 相机控件 / 控制器参数 / 记忆回放（记录→保存→未上电拒绝→回放完成→停止→状态不新鲜中止→删除）；`test_manual` 增加 `write_params` 回读与门控；launch 测试在真节点上走通夹爪手动开合、原点记录与回原点、记录两步→回原点→回放→到位、控制器参数写入回读 6.5 与专家参数被拒。**254 passed**。
+- 注意：演示（sim_station）运行时跑 ROS 节点测试会互相串话（同一 ROS_DOMAIN），本轮第一次跑出 4 个 ROS 测试失败，停掉演示后全部通过。以后跑全量测试前先停演示（或给测试单独的 ROS_DOMAIN_ID，记为小待办）。
+
+**下一步**：等用户决定前端方案后把上述 API 接到界面；后端继续不依赖前端的部分（B-32 数据集质检后端等）。

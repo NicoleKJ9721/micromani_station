@@ -95,6 +95,16 @@ def web_checks(port: int, spin) -> None:
     assert r["success"], r
     r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.1}, timeout=5).json()
     assert not r["success"] and "ARMED" in r["message"], r                       # 就绪态不许点动
+    opening = lambda: (httpx.get(f"{base}/api/snapshot", timeout=1).json()["grippers"]["hw_left"] or {}).get("opening_mm", -9)  # noqa: E731
+    o0 = opening()
+    for target in (4.0, o0):                                                     # 手动开合（非遥操作），再回原开口
+        r = httpx.post(f"{base}/api/gripper/hw_left/move",
+                       json={"opening_mm": round(target, 3), "force_pct": 30, "speed_pct": 100}, timeout=5).json()
+        assert r["success"], r
+        deadline = time.monotonic() + 6
+        while abs(opening() - target) > 0.05:
+            assert time.monotonic() < deadline, f"夹爪没有到 {target} mm（{opening()}）"
+            time.sleep(0.1)
     r = httpx.post(f"{base}/api/safety/arm", timeout=5).json()
     assert r["success"], r
     deadline = time.monotonic() + 3
@@ -103,6 +113,11 @@ def web_checks(port: int, spin) -> None:
         time.sleep(0.05)
     manual_checks(base)
     settings_checks(base)
+    d = httpx.get(f"{base}/api/force/hw_left/stats", params={"seconds": 1}, timeout=3).json()      # 力统计（HKVL 模拟器）
+    assert d["n"] > 50 and set(d["channels"]) == {"Fx", "Fy", "Fz", "Mx", "My", "Mz"}, d
+    csv = httpx.get(f"{base}/api/force/hw_left/export.csv", params={"seconds": 1}, timeout=3).text.splitlines()
+    assert csv[0].startswith("t_s,") and len(csv) > 50
+    assert httpx.get(f"{base}/api/camera/global/controls", timeout=3).status_code == 409             # 合成画面无控件
     assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
     assert httpx.post(f"{base}/api/safety/bogus", timeout=2).status_code == 404
     time.sleep(0.3)
@@ -173,8 +188,46 @@ def manual_checks(base: str) -> None:
     r = httpx.post(f"{base}/api/manual/hw_right/home", json={"axes": 0b100}, timeout=6).json()
     assert r["success"], r
     wait_pos(2, 0.0)
+    r = httpx.post(f"{base}/api/origin/hw_right/record", timeout=5).json()      # 工作原点：Z 在 0 时记录
+    assert r["success"] and r["origin"]["current"][2] == pytest.approx(0.0, abs=1e-6), r
+    r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.3}, timeout=5).json()
+    assert r["success"], r
+    wait_pos(2, 0.3)
+    r = httpx.post(f"{base}/api/origin/hw_right/goto", json={"speed_scale": 1.0}, timeout=5).json()
+    assert r["success"], r
+    wait_pos(2, 0.0)
+    mem = lambda: httpx.get(f"{base}/api/memory", timeout=2).json()            # noqa: E731
+    assert httpx.post(f"{base}/api/memory/record/start", json={"name": "冒烟"}, timeout=2).json()["success"]
+    assert httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.15}, timeout=5).json()["success"]
+    wait_pos(2, 0.15)
+    assert httpx.post(f"{base}/api/manual/hw_right/goto", json={"axis": 0, "target": 0.2}, timeout=5).json()["success"]
+    wait_pos(0, 0.2)
+    r = httpx.post(f"{base}/api/memory/record/stop", json={"save": True}, timeout=2).json()
+    assert r["success"] and "2 步" in r["message"], r
+    mid = mem()["memories"][-1]["id"]
+    assert httpx.post(f"{base}/api/origin/hw_right/goto", json={"speed_scale": 1.0}, timeout=5).json()["success"]
+    wait_pos(2, 0.0)
+    wait_pos(0, 0.0)
+    r = httpx.post(f"{base}/api/memory/{mid}/replay", timeout=2).json()
+    assert r["success"], r
+    deadline = time.monotonic() + 20
+    while mem()["replay"]["state"] == "running":
+        assert time.monotonic() < deadline, mem()
+        time.sleep(0.1)
+    assert mem()["replay"]["state"] == "done", mem()
+    wait_pos(2, 0.15)
+    wait_pos(0, 0.2)
+    assert httpx.post(f"{base}/api/origin/hw_right/goto", json={"speed_scale": 1.0}, timeout=5).json()["success"]
+    wait_pos(2, 0.0)
+    wait_pos(0, 0.0)
     r = httpx.post(f"{base}/api/arm/hw_right/probe", timeout=8).json()
     assert r["success"] and r["data"]["axes"]["Z"]["HOME_SPD"] == 1.0, r
+    r = httpx.post(f"{base}/api/arm/hw_right/params", timeout=10,
+                   json={"writes": [{"axis": 0, "param": "HIGH_SPD", "value": 6.5}]}).json()
+    assert r["success"] and r["data"]["results"][0]["readback"] == 6.5, r
+    r = httpx.post(f"{base}/api/arm/hw_right/params", timeout=10,
+                   json={"writes": [{"axis": 0, "param": "PULSE_EQUIV", "value": 0.002}]}).json()
+    assert not r["success"] and "专家" in r["message"], r
 
 
 def recorder_checks(port: int, ds_root: Path) -> None:

@@ -1,0 +1,6 @@
+# 通用 JSON 请求（参数类、低频操作用；B-31）。例：/<hw>/arm/write_params
+string request                 # JSON
+---
+bool success
+string message
+string data                    # JSON
