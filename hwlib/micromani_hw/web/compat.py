@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -312,6 +313,8 @@ def create_compat_app(backend: Any, station: Any, web_cfg: dict[str, Any], event
     """native_base：原生网关地址（http://127.0.0.1:8080），写类请求转发过去。
     on_browser_lost：控制页面断开时调用（遥操作 / 录制中断开 → 网关据此停遥操作；同旧平台“运动中断开才急停”）。"""
     app = FastAPI(title="micromani old-frontend compat", docs_url=None, redoc_url=None)
+    # B-35 五-E：页面改由原生网关（8080）提供，未迁移的旧形状请求跨端口打到这里（实验室内网，无鉴权，同原生接口）
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     ctx = CompatContext(station)
     lease = ControlLease()
     try:

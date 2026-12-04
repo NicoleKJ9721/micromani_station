@@ -1,4 +1,5 @@
 import type { Participation } from '../types'
+import { nativeWsUrl } from './nativeWire'
 /*
  * 阅读导航 02｜前端契约与状态
  * 职责：封装后端 HTTP 请求、错误信息、相机 URL 与页面生命周期命令。
@@ -28,9 +29,11 @@ import type {
   RecordTrainingQuality,
 } from '../types'
 
+/** 过渡期：还没迁到原生接口的旧形状请求走 18082 兼容层（B-35 五-E；迁完即删）。 */
 export const apiBase = import.meta.env.VITE_API_BASE
   || `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_BACKEND_PORT || '18082'}`
-export const wsUrl = import.meta.env.VITE_WS_URL || `${apiBase.replace(/^http/, 'ws')}/ws`
+/** 遥测走原生 /ws（8080），由 stores/telemetry 用 api/nativeWire 翻译。 */
+export const wsUrl = import.meta.env.VITE_WS_URL || nativeWsUrl
 export const mockMode = import.meta.env.MODE === 'test'
 
 let controlCommandBlockedReason: () => string | null = () => null

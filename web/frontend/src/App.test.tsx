@@ -257,7 +257,10 @@ describe('AppStation M0 frontend', () => {
     await renderApp()
     const nav = screen.getByLabelText('主导航')
     const labels = within(nav).getAllByRole('link').map((link) => link.textContent)
-    expect(labels).toEqual(['主页', '录制', '数据集', '模型', '微调', '自动', '设置'])
+    expect(labels).toEqual(['主页', '录制', '数据集', '设置'])
+    // B-35：新平台后端暂无的三页保留在导航里但置灰、不可选中
+    const disabled = Array.from(nav.querySelectorAll('[aria-disabled="true"]')).map((item) => item.textContent)
+    expect(disabled).toEqual(['模型', '微调', '自动'])
   })
 
   it('keeps the global emergency stop available across pages', async () => {

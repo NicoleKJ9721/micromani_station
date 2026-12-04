@@ -1246,3 +1246,11 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 ### [2026-12-04] `[Opus 5.5]` 决策记录：B-35 改道（用户）
 
 用户看到第 1、2 期结果后要求“前端界面不要照抄旧平台，需要根据实际情况作取舍”，并选定：前端直连原生 8080 接口（兼容层过渡后删除）；模型 / 微调 / 自动三页保留导航但置灰不可选。新计划见“五-E”，五-D 第 3–5 期作废；已完成的第 1、2 期兼容层在过渡期继续可用。
+
+### [2026-12-04] `[Opus 5.5]` Round 24：B-35 五-E 第 1 步——前端直接吃原生快照、三页置灰
+
+- **遥测**：前端 `/ws` 改连原生网关（默认 `:8080`，`VITE_NATIVE_BASE / VITE_NATIVE_PORT` 可改）。新文件 `web/frontend/src/api/nativeWire.ts`：原生配置 / 快照类型、`nativePost`（`{success, message}`，网关不可达与 HTTP 错误都折成 success=false）、`NativeWireTranslator`（一份原生快照 → 旧格式 telemetry / record_status / log 消息，旧页面原样可用；逻辑与 compat.py 的 telemetry_frame 相同：硬件侧顺序、µm / °、N、过期置零）。store 新增 `native`（最新原生快照）与 `nativeConfig`（`/api/config`），后续页面直接读它们。
+- **控制租约**：新平台不设页面级租约，连上原生 `/ws` 即 `controlLease.required=false`；运动门控仍全部在原生网关 / safety_supervisor。断线时租约照旧置为失效（按钮禁用），重连后恢复。
+- **过渡**：未迁移的旧形状请求（设置、录制会话、手动等）仍走 18082 兼容层；兼容层加 CORS（页面现在由 8080 提供）。`tools/open_ui.sh` 默认打开 8080。
+- **模型 / 微调 / 自动**：`platformFeatures.ts` 列出新后端暂无的页面；导航项置灰、不可点（`aria-disabled`），顶部 Auto 分段禁用，直接输入地址回主页。
+- **测试**：前端 vitest 536 项全过（更新：导航三项置灰、Auto 分段禁用、ws 地址跟随原生网关、删“未确认租约拒绝使能”用例、fetch 桩补 `/api/config`）；后端 `test_compat` 加 CORS 用例。全部 pytest 266 passed。

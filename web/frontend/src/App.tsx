@@ -8,6 +8,7 @@ import { Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { mockMode } from './api'
 import { AppLayout } from './components/AppLayout'
+import { routeUnavailable } from './platformFeatures'
 import { UiSpin } from './components/ui'
 import { useTelemetryStore } from './stores/telemetry'
 import { installControlFaultHandlers, reportDisplayFault } from './utils/controlFaults'
@@ -80,11 +81,11 @@ export default function App() {
           />
           <Route
             path="auto"
-            element={
+            element={routeUnavailable('/auto') ? <Navigate to="/" replace /> : (
               <Suspense fallback={<RouteFallback />}>
                 <AutoView />
               </Suspense>
-            }
+            )}
           />
           <Route
             path="dataset"
@@ -96,19 +97,19 @@ export default function App() {
           />
           <Route
             path="model"
-            element={
+            element={routeUnavailable('/model') ? <Navigate to="/" replace /> : (
               <Suspense fallback={<RouteFallback />}>
                 <ModelView />
               </Suspense>
-            }
+            )}
           />
           <Route
             path="fine-tune"
-            element={
+            element={routeUnavailable('/fine-tune') ? <Navigate to="/" replace /> : (
               <Suspense fallback={<RouteFallback />}>
                 <FineTuneView />
               </Suspense>
-            }
+            )}
           />
           <Route
             path="settings"

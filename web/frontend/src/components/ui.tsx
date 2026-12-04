@@ -161,7 +161,7 @@ export function UiSegmented<T extends string>({
   onChange,
 }: {
   value: T | null
-  options: { label: ReactNode; value: T }[]
+  options: { label: ReactNode; value: T; disabled?: boolean }[]
   onChange: (value: T) => void
 }) {
   return (
@@ -173,7 +173,8 @@ export function UiSegmented<T extends string>({
           role="radio"
           aria-checked={option.value === value}
           className={option.value === value ? 'on' : ''}
-          onClick={() => onChange(option.value)}
+          disabled={option.disabled}
+          onClick={() => { if (!option.disabled) onChange(option.value) }}
         >
           {option.label}
         </button>

@@ -237,3 +237,10 @@ def test_phase2_manual_safety_gripper_force_origin():
     assert c.post("/api/gripper/right/command", json={"side": "right", "command": "stop"}).json()["ok"] is False
     r = c.post("/api/sensors/tare").json()
     assert r["ok"] is False and "右侧离线" in r["message"]
+
+
+def test_cors_for_page_served_by_native_gateway():
+    c = make_client([])
+    r = c.options("/api/settings", headers={"Origin": "http://127.0.0.1:8080", "Access-Control-Request-Method": "GET",
+                                             "Access-Control-Request-Headers": "x-control-session"})
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] in ("*", "http://127.0.0.1:8080")

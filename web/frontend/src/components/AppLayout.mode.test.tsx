@@ -68,9 +68,10 @@ describe('工作模式分段与路由', () => {
 
   it('点击分段会导航到对应路由，而非只改本地状态', () => {
     renderLayout('/')
+    // B-35：新平台暂无自动执行，Auto 分段置灰，点了不跳转
+    expect(screen.getByRole('radio', { name: 'Auto' })).toBeDisabled()
     fireEvent.click(screen.getByRole('radio', { name: 'Auto' }))
-    expect(screen.getByTestId('loc')).toHaveTextContent('/auto')
-    expect(screen.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('loc')).toHaveTextContent('/')
     fireEvent.click(screen.getByRole('radio', { name: 'Manual' }))
     expect(screen.getByTestId('loc')).toHaveTextContent('/settings#manual')
     fireEvent.click(screen.getByRole('radio', { name: 'Record' }))
@@ -78,9 +79,10 @@ describe('工作模式分段与路由', () => {
   })
 
   it('左侧导航切页会同步更新工作模式高亮', () => {
-    renderLayout('/record')
-    fireEvent.click(screen.getByRole('link', { name: /自动/ }))
-    expect(screen.getByTestId('loc')).toHaveTextContent('/auto')
-    expect(screen.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true')
+    renderLayout('/')
+    fireEvent.click(screen.getByRole('link', { name: /录制/ }))
+    expect(screen.getByTestId('loc')).toHaveTextContent('/record')
+    expect(screen.getByRole('radio', { name: 'Record' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('link', { name: /自动/ })).toBeNull()             // 置灰项不是链接
   })
 })

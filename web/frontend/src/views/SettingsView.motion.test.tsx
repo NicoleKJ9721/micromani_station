@@ -115,21 +115,7 @@ describe('运动使能共享入口', () => {
     expect(manual.getByText('使能状态未知')).toBeInTheDocument()
   })
 
-  it('WS 挑战已经应答但执行侧未确认租约时两处仍拒绝使能', async () => {
-    MockWebSocket.confirmLeases = false
-    const enable = vi.spyOn(api, 'enableMotionSide').mockResolvedValue({ ok: true })
-    const disable = vi.spyOn(api, 'disableMotionSide').mockResolvedValue({ ok: true })
-    const { card, manual } = await renderMotionPage()
-    expect(useTelemetryStore.getState().controlLease).toMatchObject({ required: true, status: 'pending' })
-    expect(card.getByRole('button', { name: '使能全部' })).toBeDisabled()
-    expect(manual.queryByRole('button', { name: '使能' })).not.toBeInTheDocument()
-    await act(async () => {
-      fireEvent.click(card.getByRole('button', { name: '使能全部' }))
-      fireEvent.click(manual.getByRole('button', { name: '断使能' }))
-    })
-    expect(enable).not.toHaveBeenCalled()
-    expect(disable).toHaveBeenCalledExactlyOnceWith('left')
-  })
+  // B-35：新平台不设页面级控制租约（门控在原生网关 / safety_supervisor），原“未确认租约拒绝使能”用例删除。
 
   it.each(['offline', 'stale', 'halUnavailable', 'emergency'] as const)('%s 阻止两处使能并保留断使能入口', async (reason) => {
     const enable = vi.spyOn(api, 'enableMotionSide').mockResolvedValue({ ok: true })

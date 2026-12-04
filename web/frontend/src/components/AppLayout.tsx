@@ -32,6 +32,7 @@ import { ControlLeaseStatus } from './ControlLeaseStatus'
 import { OriginContinuityDialog } from './OriginContinuityDialog'
 import { controlLeaseBlockReason } from '../stores/controlLease'
 import { UiButton, UiSegmented, UiSpace, UiTag, UiText } from './ui'
+import { routeUnavailable } from '../platformFeatures'
 
 const navItems = [
   { to: '/', label: '主页', icon: Home },
@@ -121,7 +122,7 @@ export function AppLayout() {
           value={workMode}
           options={[
             { label: 'Record', value: 'Record' as const },
-            { label: 'Auto', value: 'Auto' as const },
+            { label: 'Auto', value: 'Auto' as const, disabled: routeUnavailable('/auto') !== null },
             { label: 'Manual', value: 'Manual' as const },
           ]}
           onChange={(value) => navigate(workModeRoutes[value])}
@@ -131,12 +132,20 @@ export function AppLayout() {
 
       <div className="work-area">
         <nav className="left-nav" aria-label="主导航">
-          {navItems.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} to={to} title={label}>
-              <Icon size={19} />
-              <span>{label}</span>
-            </NavLink>
-          ))}
+          {navItems.map(({ to, label, icon: Icon }) => {
+            const unavailable = routeUnavailable(to)
+            return unavailable ? (
+              <span key={to} className="nav-link disabled" aria-disabled="true" title={`${label}：${unavailable}`}>
+                <Icon size={19} />
+                <span>{label}</span>
+              </span>
+            ) : (
+              <NavLink key={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} to={to} title={label}>
+                <Icon size={19} />
+                <span>{label}</span>
+              </NavLink>
+            )
+          })}
           <UiButton
             aria-label="侧栏急停"
             className="nav-emergency"

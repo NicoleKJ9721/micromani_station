@@ -5981,3 +5981,18 @@ select {
     overflow-wrap: anywhere;
   }
 }
+
+/* B-35：新平台后端暂未提供的页面——导航保留但置灰、不可选中 */
+.nav-link.disabled,
+.nav-link.disabled:hover {
+  opacity: 0.38;
+  cursor: not-allowed;
+  color: var(--color-text-secondary);
+  border-color: transparent;
+  background: transparent;
+}
+
+.ui-segmented button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}

@@ -54,6 +54,7 @@ import { createMotionCommandController, initialMotionCommand, type MotionCommand
 import { isWireRecord, parseLogEntry, parseTelemetryFrame, wireFrameIsLatched } from './telemetryIngress'
 import { canAcknowledgeControlSafety, controlSafetyBlockReason, forceSelfCheckBlockReason, initialControlSafety, type ControlSafetyState } from '../utils/controlSafety'
 import { createControlLeaseSession, initialControlLease, type ControlLeaseState } from './controlLease'
+import { fetchNativeConfig, isNativeSnapshot, NativeWireTranslator, type NativeConfig, type NativeSnapshot } from '../api/nativeWire'
 import type {
   AppConfig,
   ConnectionState,
@@ -457,6 +458,9 @@ interface TelemetryStore {
   configSaveError: string | null
   controlSafety: ControlSafetyState
   controlLease: ControlLeaseState
+  /** 新平台原生快照与配置（B-35：页面逐步改为直接读这里）。 */
+  native: NativeSnapshot | null
+  nativeConfig: NativeConfig | null
   observerMode: boolean
   setObserverMode: (observe: boolean) => void
   qualityReport: QualityReport | null
@@ -1559,6 +1563,8 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
   parameterSnapshots: readParameterSnapshots(),
   mockTimer: null,
   backendWs: null,
+  native: null,
+  nativeConfig: null,
   backendReconnectTimer: null,
   backendReconnectAttempts: 0,
   telemetryLink: { state: 'connecting', lastFrameReceivedAt: null },
@@ -1638,6 +1644,15 @@ startBackend: () => {
       window.clearTimeout(reconnectTimer)
       set({ backendReconnectTimer: null })
     }
+    // 新平台原生配置（轴映射 / 软限位 / 相机）：组遥测帧要用，失败则下一次重连再取。
+    void fetchNativeConfig()
+      .then((nativeConfig) => { if (connectionIsCurrent()) set({ nativeConfig }) })
+      .catch((error) => {
+        if (!connectionIsCurrent()) return
+        set((state) => ({
+          logs: appendLog(state.logs, makeLog('ERROR', `原生配置读取失败：${String(error)}`, '[BACKEND]')),
+        }))
+      })
     // 网页套接字建立前先拉一次静态配置和硬件概况，首屏不会等到下一帧遥测才有数据。
     void fetchConfig()
       .then((config) => {
@@ -1723,9 +1738,13 @@ startBackend: () => {
       leaseSession.dispose()
       set({ controlLease: { ...initialControlLease(), reason: '只读观察模式，未申请控制权' } })
     }
+    const translator = new NativeWireTranslator(() => get().nativeConfig)
     ws.onopen = () => {
       if (get().backendWs !== ws) return
       set((state) => ({
+        // 新平台不设页面级控制租约：运动门控（ARMED、软限位、急停锁存）全部在原生网关 / safety_supervisor。
+        controlLease: backendObserverMode ? state.controlLease
+          : { required: false, status: 'active', sessionId: null, expiresAt: null, reason: '' },
         backendReconnectAttempts: 0,
         telemetryLink: { state: 'connecting', lastFrameReceivedAt: state.telemetryLink.lastFrameReceivedAt },
         logs: appendLog(state.logs, makeLog('INFO', `Backend WebSocket connected: ${wsUrl}`, '[BACKEND]')),
@@ -1733,6 +1752,22 @@ startBackend: () => {
     }
     ws.onmessage = (event) => {
       if (get().backendWs !== ws || !connectionIsCurrent()) return
+      let raw: unknown
+      try {
+        raw = JSON.parse(String(event.data))
+      } catch {
+        raw = null
+      }
+      if (isNativeSnapshot(raw)) {
+        // 原生快照 → 旧格式消息，逐条走下面原有的处理（B-35 过渡：页面迁完后直接读 store.native）
+        set({ native: raw })
+        for (const message of translator.translate(raw)) handleWireMessage(JSON.stringify(message))
+        return
+      }
+      handleWireMessage(String(event.data))
+    }
+    const handleWireMessage = (eventData: string) => {
+      const event = { data: eventData }
       let telemetryMessage = false
       try {
         const message: unknown = JSON.parse(String(event.data))

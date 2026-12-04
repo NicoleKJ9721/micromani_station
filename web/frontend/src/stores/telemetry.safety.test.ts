@@ -53,6 +53,7 @@ beforeEach(async () => {
     const path = new URL(String(input)).pathname
     if (path === '/api/settings') return Promise.resolve(new Response(JSON.stringify(defaultConfig)))
     if (path === '/api/settings/snapshots') return Promise.resolve(new Response('[]'))
+    if (path === '/api/config') return Promise.resolve(new Response('{}', { status: 404 }))   // 原生配置（B-35）：测试里不提供
     if (path === '/api/hardware/status') return Promise.resolve(new Response('{}'))
     if (path === '/api/pico/network/auto-configure') return Promise.resolve(new Response(JSON.stringify({ ok: true, data: { config: defaultConfig, network: {} } })))
     return new Promise<Response>((resolve, reject) => requests.push({ path, resolve, reject }))
