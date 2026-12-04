@@ -170,7 +170,7 @@ def telemetry_frame(snap: dict[str, Any], ctx: CompatContext) -> dict[str, Any]:
         "halOk": all(_fresh(arms.get(hw)) and arms[hw].get("online") for hw in ctx.arms) if ctx.arms else False,
         "wsOk": True, "cameras": cams, "teleopHands": hands,
         "queueDepth": {"left": 0, "right": 0},
-        "resource": {"uiFps": 0.0, "wsHz": ctx.tick_hz(), "cpuPct": 0.0, "memMb": 0.0},
+        "resource": {"uiFps": 0.0, "wsHz": round(ctx.tick_hz(), 1), "cpuPct": 0.0, "memMb": 0.0},
         "processStatus": [
             {"name": "hal", "label": "ROS 2 驱动节点", "status": "running" if nodes["hal"] else "not_running",
              "cpuPct": 0.0, "memMb": 0.0},
