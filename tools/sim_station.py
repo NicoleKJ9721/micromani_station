@@ -31,6 +31,7 @@ def start_sim(*args: str) -> tuple[subprocess.Popen, str]:
 
 
 def main() -> int:
+    signal.signal(signal.SIGINT, signal.default_int_handler)    # 后台启动时 SIGINT 被继承为忽略；恢复，子进程也随之恢复默认
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080, help="Web 界面端口")
     ap.add_argument("--no-xr", action="store_true", help="不起假 PICO（teleop:=false）")

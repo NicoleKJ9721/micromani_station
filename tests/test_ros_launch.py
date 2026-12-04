@@ -199,7 +199,8 @@ def test_station_launch_brings_up_everything(tmp_path):
     env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")  # 节点用 venv 的 python
     launch = subprocess.Popen(["ros2", "launch", "micromani_drivers", "station.launch.py", f"config:={cfg_path}", f"web_port:={port}"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              start_new_session=True)
+                              start_new_session=True,      # 后台任务里 SIGINT 是忽略的；子进程恢复默认，才像终端 Ctrl-C
+                              preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     rclpy.init()
     node = rclpy.create_node("test_launch_client")
     seen: dict[str, list] = {k: [] for k in ("safety", "teleop", "arm_l", "arm_r", "grip_l", "grip_r", "xr")}
@@ -233,3 +234,4 @@ def test_station_launch_brings_up_everything(tmp_path):
             proc.terminate()
         print(out[-4000:])
     assert "Traceback" not in out, out[-4000:]
+    assert not Path("/dev/shm/micromani_cam_global").exists(), "camera_node 退出时没有删除帧环文件"
