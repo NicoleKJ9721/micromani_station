@@ -1,253 +1,143 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+/**
+ * B-35 五-E 第 3 步：运动 Tab 改为新平台卡片（手动控制 / 动作记忆 / MC600 参数），全部调原生接口。
+ * 门控在后端；前端只在非“已使能”时禁用运动按钮，并把单位换成原生的 mm / °。
+ */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
-import * as api from '../api'
 import { defaultConfig } from '../data'
-import { telemetryStaleAfterMs } from '../hardwareStatus'
-import { initialMotionCommand } from '../stores/motionCommands'
-import { initialControlLease } from '../stores/controlLease'
 import { useTelemetryStore } from '../stores/telemetry'
-import type { TelemetryFrame } from '../types'
-import { initialControlSafety } from '../utils/controlSafety'
+import type { NativeConfig } from '../api/nativeWire'
 import { SettingsView } from './SettingsView'
 
-class MockWebSocket {
-  static OPEN = 1
-  static current: MockWebSocket
-  static confirmLeases = true
-  static sessionCount = 0
-  readyState = 1
-  private sessionId = `motion-test-${++MockWebSocket.sessionCount}`
-  private openTimer: ReturnType<typeof setTimeout>
-  onopen: (() => void) | null = null
-  onmessage: ((event: MessageEvent) => void) | null = null
-  onerror: (() => void) | null = null
-  onclose: ((event: CloseEvent) => void) | null = null
-  constructor() {
-    MockWebSocket.current = this
-    this.openTimer = setTimeout(() => { this.onopen?.(); this.confirmSession() }, 0)
-  }
-  private confirmSession() {
-    if (MockWebSocket.confirmLeases) this.onmessage?.({ data: JSON.stringify({ type: 'control_lease', data: {
-      sessionId: this.sessionId, status: 'active', renewalOwner: 'backend',
-    } }) } as MessageEvent)
-  }
-  send() {}
-  close() {
-    this.readyState = 3
-    clearTimeout(this.openTimer)
-    this.onclose?.({ code: 1000 } as CloseEvent)
-  }
-  emit(frame: TelemetryFrame) {
-    this.onmessage?.({ data: JSON.stringify({ type: 'telemetry', data: frame }) } as MessageEvent)
-  }
+const nativeConfig: NativeConfig = {
+  contract: 'test', operator_to_hw: { left: 'hw_right', right: 'hw_left' },
+  axis_names: ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw'], axis_units: ['mm', 'mm', 'mm', 'deg', 'deg', 'deg'],
+  arms: {
+    hw_left: { axis_map: [0, 1, 2, 3, 4, 5], axis_sign: [1, 1, 1, 1, 1, 1], enabled_axes: [true, true, true, true, true, false],
+      soft_min: [-5, -5, -5, -10, -10, -10], soft_max: [5, 5, 5, 10, 10, 10], has_gripper: true, mc600_port: '/dev/mc600_left' },
+    hw_right: { axis_map: [0, 1, 2, 3, 4, 5], axis_sign: [1, 1, 1, 1, 1, 1], enabled_axes: [true, true, true, true, true, true],
+      soft_min: [-5, -5, -5, -10, -10, -10], soft_max: [5, 5, 5, 10, 10, 10], has_gripper: true, mc600_port: '/dev/mc600_right' },
+  },
+  gripper_max_mm: 10, following_error_limit: [0.1, 0.1, 0.1, 1, 1, 1], force_warn: [2000, 2000, 3000, 20, 20, 20],
+  cameras: [], camera_info: {}, recording_available: true,
+  manual: { max_step: [1, 1, 1, 5, 5, 5], default_speed: [0.5, 0.5, 0.5, 2, 2, 1], max_speed: [5, 5, 5, 10, 10, 5] },
 }
 
-const initialFrame = structuredClone(useTelemetryStore.getState().frame)
-let timestamp = 0
-function emit(axes: Array<boolean | null>, extra: Partial<TelemetryFrame> = {}) {
-  const frame = useTelemetryStore.getState().frame
-  MockWebSocket.current.emit({
-    ...frame, timestamp: ++timestamp, halOk: true, wsOk: true,
-    motionEnabled: { left: axes.every((value) => value === true), right: null },
-    motionAxisEnabled: { left: axes, right: Array(6).fill(null) },
-    motionAxisEnabledConfirmed: { left: axes.map((value) => value !== null), right: Array(6).fill(false) },
-    ...extra,
-  })
-}
+let posts: Array<{ path: string; body: unknown; method: string }>
+let responses: Record<string, unknown>
 
-async function renderMotionPage() {
-  useTelemetryStore.getState().startBackend()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0)
-    emit(Array(6).fill(false))
-    await Promise.resolve()
-  })
-  render(<MemoryRouter initialEntries={['/settings#manual']}><SettingsView /></MemoryRouter>)
-  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-  const card = document.getElementById('motion-right')!
-  const manual = screen.getByRole('heading', { name: '右臂手动控制' }).closest('article')!
-  return { card: within(card), manual: within(manual) }
-}
-
-function expectSharedProgress(text: string) {
-  expect(screen.getByRole('status', { name: '右臂运动控制卡使能进度' })).toHaveTextContent(text)
-  expect(screen.getByRole('status', { name: '右臂手动控制使能进度' })).toHaveTextContent(text)
+function snapshot(state: number) {
+  return { safety: { state, active_faults: [], last_estop_source: '', age_s: 0.01 } }
 }
 
 beforeEach(() => {
-  vi.useFakeTimers()
-  vi.setSystemTime(100_000)
-  timestamp = Date.now()
-  MockWebSocket.confirmLeases = true
-  MockWebSocket.sessionCount = 0
-  vi.stubGlobal('WebSocket', MockWebSocket)
-  useTelemetryStore.setState({
-    frame: { ...structuredClone(initialFrame), timestamp }, config: structuredClone(defaultConfig),
-    motionCommand: { left: initialMotionCommand(), right: initialMotionCommand() },
-    controlSafety: initialControlSafety(),
-    controlLease: initialControlLease(false),
-    telemetryLink: { state: 'connecting', lastFrameReceivedAt: null },
-  })
+  posts = []
+  responses = {}
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    const method = init?.method ?? 'GET'
+    if (method !== 'GET') posts.push({ path: url.pathname, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const body = responses[`${method} ${url.pathname}`]
+      ?? (url.pathname === '/api/origin' ? { hw_left: { current: null, previous: null, t: null }, hw_right: { current: [0.001, 0, 0, 0, 0, 0], previous: null, t: 1 } }
+        : url.pathname === '/api/memory' ? { memories: [{ id: 3, name: '对准插孔', created: 1, steps: 4, arms: ['hw_left'] }], recording: null, replay: null }
+          : { success: true, message: 'ok' })
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }))
+  useTelemetryStore.setState({ config: structuredClone(defaultConfig), nativeConfig, native: snapshot(2) })
 })
 
 afterEach(() => {
   cleanup()
-  useTelemetryStore.getState().stopBackend()
-  vi.clearAllTimers()
-  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-describe('运动使能共享入口', () => {
-  it('硬件反馈未确认时两处展示提示，状态未知时不显示伪确认', async () => {
-    const { card, manual } = await renderMotionPage()
-    await act(async () => {
-      emit(Array(6).fill(true), {
-        motionAxisEnabledConfirmed: { left: Array(6).fill(false), right: Array(6).fill(false) },
-      })
-    })
-    expect(card.getByText('已使能（硬件反馈未确认）')).toBeInTheDocument()
-    expect(manual.getByText('已使能（硬件反馈未确认）')).toBeInTheDocument()
-    await act(async () => { emit(Array(6).fill(null)) })
-    expect(card.getByText('使能状态未知')).toBeInTheDocument()
-    expect(manual.getByText('使能状态未知')).toBeInTheDocument()
+async function renderMotion() {
+  render(<MemoryRouter initialEntries={['/settings#manual']}><SettingsView /></MemoryRouter>)
+  const manual = await screen.findByText('手动控制', { selector: 'strong' })
+  return within(manual.closest('section')!)
+}
+
+describe('运动 Tab（新平台）', () => {
+  it('点动按操作者侧找到硬件臂，平移 µm 换成 mm 发给原生接口', async () => {
+    const manual = await renderMotion()
+    expect(manual.getByText(/对应 硬件右臂/)).toBeInTheDocument()          // 操作者左手 = 硬件右臂
+    const zRow = manual.getByText('Z', { selector: 'b' }).closest('tr')!
+    await act(async () => { fireEvent.click(within(zRow).getByRole('button', { name: '＋' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_right/jog', method: 'POST', body: { axis: 2, delta: 0.01, speed: 0 } })
+    fireEvent.click(manual.getByRole('radio', { name: '操作者右手' }))
+    fireEvent.click(manual.getByRole('radio', { name: '细' }))
+    const rollRow = manual.getByText('Roll', { selector: 'b' }).closest('tr')!
+    await act(async () => { fireEvent.click(within(rollRow).getByRole('button', { name: '−' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_left/jog', method: 'POST', body: { axis: 3, delta: -0.1, speed: 0.5 } })
   })
 
-  // B-35：新平台不设页面级控制租约（门控在原生网关 / safety_supervisor），原“未确认租约拒绝使能”用例删除。
-
-  it.each(['offline', 'stale', 'halUnavailable', 'emergency'] as const)('%s 阻止两处使能并保留断使能入口', async (reason) => {
-    const enable = vi.spyOn(api, 'enableMotionSide').mockResolvedValue({ ok: true })
-    const disable = vi.spyOn(api, 'disableMotionSide').mockResolvedValue({ ok: true })
-    const { card, manual } = await renderMotionPage()
-    await act(async () => {
-      useTelemetryStore.setState((state) => ({
-        ...(reason === 'emergency' ? { controlSafety: { ...state.controlSafety, emergencyRequested: true } }
-          : reason === 'halUnavailable' ? { frame: { ...state.frame, halOk: false } }
-            : { telemetryLink: { ...state.telemetryLink, state: reason } }),
-      }))
-    })
-
-    expect(card.getByRole('button', { name: '使能全部' })).toBeDisabled()
-    expect(card.getByRole('button', { name: '断使能' })).toBeEnabled()
-    expect(manual.getByRole('button', { name: '断使能' })).toBeEnabled()
-    await act(async () => {
-      fireEvent.click(card.getByRole('button', { name: '使能全部' }))
-      fireEvent.click(manual.getByRole('button', { name: '断使能' }))
-    })
-    expect(enable).not.toHaveBeenCalled()
-    expect(disable).toHaveBeenCalledExactlyOnceWith('left')
+  it('未使能时运动按钮禁用；可一键使能（两臂）', async () => {
+    useTelemetryStore.setState({ native: snapshot(1) })
+    const manual = await renderMotion()
+    const xRow = manual.getByText('X', { selector: 'b' }).closest('tr')!
+    expect(within(xRow).getByRole('button', { name: '＋' })).toBeDisabled()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '使能（两臂）' })) })
+    expect(posts.at(-1)?.path).toBe('/api/safety/arm')
   })
 
-  it('两处 UI 共享进度、转换硬件侧，并在旧 HTTP 完成后发送相反请求', async () => {
-    let finishEnable!: (value: unknown) => void
-    const enable = vi.spyOn(api, 'enableMotionSide').mockImplementation(() => new Promise((resolve) => { finishEnable = resolve }))
-    const disable = vi.spyOn(api, 'disableMotionSide').mockResolvedValue({ ok: true })
-    const { card, manual } = await renderMotionPage()
-    fireEvent.click(card.getByRole('button', { name: '使能全部' }))
-    expect(enable).toHaveBeenCalledExactlyOnceWith('left')
-    expectSharedProgress('正在发送使能请求')
-    expect(card.queryByText('已使能')).not.toBeInTheDocument()
-    expect(manual.queryByText('已使能')).not.toBeInTheDocument()
-
-    fireEvent.click(manual.getByRole('button', { name: '断使能' }))
-    expectSharedProgress('断使能请求排队中')
-    expect(disable).not.toHaveBeenCalled()
-    await act(async () => { emit(Array(6).fill(true)) })
-    expect(card.getByText('已使能')).toBeInTheDocument()
-    expect(manual.getByText('已使能')).toBeInTheDocument()
-    expect(disable).not.toHaveBeenCalled()
-
-    await act(async () => { finishEnable({ ok: true }); await Promise.resolve() })
-    expect(disable).toHaveBeenCalledExactlyOnceWith('left')
-    expectSharedProgress('等待断使能反馈')
-    await act(async () => { emit(Array(6).fill(false)) })
-    expectSharedProgress('断使能请求已获反馈确认')
-    expect(card.getAllByText('未使能').length).toBeGreaterThan(0)
-    expect(manual.getByText('未使能')).toBeInTheDocument()
+  it('未启用的轴不可点动；绝对定位与回零按语义轴发送', async () => {
+    const manual = await renderMotion()
+    fireEvent.click(manual.getByRole('radio', { name: '操作者右手' }))             // 硬件左臂：Yaw 未启用
+    const yawRow = manual.getByText('Yaw', { selector: 'b' }).closest('tr')!
+    expect(within(yawRow).getByRole('button', { name: '＋' })).toBeDisabled()
+    const yRow = manual.getByText('Y', { selector: 'b' }).closest('tr')!
+    fireEvent.change(within(yRow).getByLabelText('Y 目标'), { target: { value: '250' } })
+    fireEvent.blur(within(yRow).getByLabelText('Y 目标'))
+    await act(async () => { fireEvent.click(within(yRow).getByRole('button', { name: '定位' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_left/goto', method: 'POST', body: { axis: 1, target: 0.25, speed: 0 } })
+    fireEvent.click(manual.getByLabelText('X 回零'))
+    fireEvent.click(manual.getByLabelText('Pitch 回零'))
+    await act(async () => { fireEvent.click(manual.getByRole('button', { name: '选中轴机械回零' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_left/home', method: 'POST', body: { axes: 0b10001 } })
   })
 
-  it('HTTP 成功仍等待遥测，部分反馈不误报全部使能，停滞撤销两处可信状态', async () => {
-    vi.spyOn(api, 'enableMotionSide').mockResolvedValue({ ok: true })
-    const { card, manual } = await renderMotionPage()
-    await act(async () => { fireEvent.click(manual.getByRole('button', { name: '使能' })) })
-    expectSharedProgress('等待使能反馈')
-    await act(async () => {
-      emit([true, null, null, null, null, null], { motionEnabled: { left: true, right: null } })
-    })
-    expect(card.getAllByText('部分使能（硬件反馈未确认）').length).toBeGreaterThan(0)
-    expect(manual.getByText('部分使能（硬件反馈未确认）')).toBeInTheDocument()
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('waitingConfirm')
-    await act(async () => { emit(Array(6).fill(true)) })
-    expectSharedProgress('使能请求已获反馈确认')
-    await act(async () => { await vi.advanceTimersByTimeAsync(telemetryStaleAfterMs + 300) })
-    expect(useTelemetryStore.getState().telemetryLink.state).toBe('stale')
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('idle')
-    expect(card.queryByText('已使能')).not.toBeInTheDocument()
-    expect(manual.queryByText('已使能')).not.toBeInTheDocument()
-    expectSharedProgress('状态未知')
+  it('工作原点显示语义位置（µm），回原点带速度倍率；后端拒绝时显示原因', async () => {
+    const manual = await renderMotion()
+    await waitFor(() => expect(manual.getByText(/当前：1\.0 µm/)).toBeInTheDocument())
+    responses['POST /api/origin/hw_right/goto'] = { success: false, message: '只在“已上电（ARMED）”状态回原点' }
+    await act(async () => { fireEvent.click(manual.getByRole('button', { name: '回工作原点' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/origin/hw_right/goto', method: 'POST', body: { speed_scale: 0.5 } })
+    expect(manual.getByRole('status')).toHaveTextContent('✗ 只在“已上电（ARMED）”状态回原点')
   })
 
-  it('HAL 不可用时中止确认，迟到响应不能恢复成功状态', async () => {
-    let finishEnable!: (value: unknown) => void
-    vi.spyOn(api, 'enableMotionSide').mockImplementation(() => new Promise((resolve) => { finishEnable = resolve }))
-    const { card, manual } = await renderMotionPage()
-    fireEvent.click(card.getByRole('button', { name: '使能全部' }))
-    await act(async () => { emit(Array(6).fill(true), { halOk: false }) })
-    expectSharedProgress('状态未知')
-    expect(card.queryByText('已使能')).not.toBeInTheDocument()
-    expect(manual.queryByText('已使能')).not.toBeInTheDocument()
-    await act(async () => { finishEnable({ ok: true }) })
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('failed')
+  it('夹爪移动带力百分比；动作记忆可回放', async () => {
+    const manual = await renderMotion()
+    await act(async () => { fireEvent.click(manual.getByRole('button', { name: '移动' })) })
+    expect(posts.at(-1)).toEqual({ path: '/api/gripper/hw_right/move', method: 'POST', body: { opening_mm: 5, force_pct: 20, speed_pct: 50 } })
+    const memoryCard = within((await screen.findByText('对准插孔')).closest('section')!)
+    await act(async () => { fireEvent.click(memoryCard.getByRole('button', { name: '回放' })) })
+    expect(posts.at(-1)?.path).toBe('/api/memory/3/replay')
   })
 
-  it.each(['error', 'close'] as const)('断连 %s 后不提交积压遥测来恢复已使能展示', async (event) => {
-    const { card, manual } = await renderMotionPage()
-    await act(async () => { emit(Array(6).fill(true)) })
-    await act(async () => {
-      emit(Array(6).fill(true), { frameCount: 123 })
-      if (event === 'error') MockWebSocket.current.onerror?.()
-      else MockWebSocket.current.close()
-      await vi.advanceTimersByTimeAsync(450)
-    })
-    expect(useTelemetryStore.getState().telemetryLink.state).toBe('offline')
-    expect(card.queryByText('已使能')).not.toBeInTheDocument()
-    expect(manual.queryByText('已使能')).not.toBeInTheDocument()
+  it('MC600 参数：读取后只把改过的常用参数按物理轴写入', async () => {
+    responses['POST /api/arm/hw_left/probe'] = { success: true, message: '已读取', data: { axes: {
+      X: { HIGH_SPD: 5, ACC: 50, PULSE_EQUIV: 0.0005 }, Y: { HIGH_SPD: 5, ACC: 50, PULSE_EQUIV: 0.0005 } } } }
+    render(<MemoryRouter initialEntries={['/settings#manual']}><SettingsView /></MemoryRouter>)
+    const card = within((await screen.findByText('MC600 · 硬件左臂')).closest('section')!)
+    await act(async () => { fireEvent.click(card.getByRole('button', { name: '读取参数' })) })
+    fireEvent.change(card.getByLabelText('Y ACC'), { target: { value: '80' } })
+    expect(card.queryByLabelText('X PULSE_EQUIV')).toBeNull()                    // 专家参数只读
+    await act(async () => { fireEvent.click(card.getByRole('button', { name: /写入 1 项/ })) })
+    expect(posts.find((p) => p.path === '/api/arm/hw_left/params')?.body).toEqual({ writes: [{ axis: 1, param: 'ACC', value: 80 }], save_rom: false })
   })
+})
 
-  it('重连后忽略旧 socket 的消息、错误与 open 回调', async () => {
-    vi.spyOn(api, 'enableMotionSide').mockResolvedValue({ ok: true })
-    await renderMotionPage()
-    const oldSocket = MockWebSocket.current
-    await act(async () => {
-      useTelemetryStore.getState().stopBackend()
-      useTelemetryStore.getState().startBackend()
-      emit(Array(6).fill(false))
-      await vi.advanceTimersByTimeAsync(70)
-    })
-    expect(useTelemetryStore.getState().telemetryLink.state).toBe('live')
-    await act(async () => { useTelemetryStore.getState().setMotionEnabled('left', true) })
-    await act(async () => {
-      oldSocket.emit({
-        ...useTelemetryStore.getState().frame, timestamp: ++timestamp,
-        motionAxisEnabled: { left: Array(6).fill(true), right: Array(6).fill(null) },
-      })
-    })
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('waitingConfirm')
-    await act(async () => { oldSocket.onerror?.(); oldSocket.onopen?.() })
-    expect(useTelemetryStore.getState().telemetryLink.state).toBe('live')
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('waitingConfirm')
-    await act(async () => { emit(Array(6).fill(true)) })
-    expect(useTelemetryStore.getState().motionCommand.left.phase).toBe('confirmed')
-  })
-
+describe('mock 遥测', () => {
   it('停止 mock 遥测立即撤销连接可信状态', async () => {
+    vi.useFakeTimers()
     useTelemetryStore.getState().startMock()
     await vi.advanceTimersByTimeAsync(34)
     expect(useTelemetryStore.getState().telemetryLink.state).toBe('live')
     useTelemetryStore.getState().stopMock()
     expect(useTelemetryStore.getState().telemetryLink.state).toBe('offline')
     expect(useTelemetryStore.getState().frame.wsOk).toBe(false)
+    vi.useRealTimers()
   })
 })

@@ -1262,3 +1262,12 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - 顶栏 / 底栏：HAL → ROS 2；“Safety 0.00” → “安全 <原生状态>”（锁存、本地急停请求优先，离线不冒充正常）；底栏 PICO 显示头显连接（去掉旧 ADB 地址）；去掉重复的 Backend Hz。
 - 原生 `/api/config` 的 arms 增加 `mc600_port / pgea_port / pgea_slave / hkvl_port`（总览显示）。
 - 测试：vitest 537 全过（总览 PICO / 夹爪芯片、底栏 PICO、顶 / 底栏安全胶囊新文案与新增“告警 → 注意色”用例）；pytest 266 passed（test_gateway 校验端口字段）。
+
+### [2026-12-04] `[Opus 5.5]` Round 26：B-35 五-E 第 3a 步——设置页“运动控制”Tab 换成新平台卡片
+
+- `web/frontend/src/views/settings/native/`：
+  - `NativeManualPanel`：操作者左 / 右手 → 硬件臂（按 `operator_to_hw`）；六个语义轴的当前值（µm / °）、软限位、点动 ±（步长：平移 1–500 µm、转角 0.01–5°；速度 细 / 中 / 粗 = 默认点动速度 × 0.25 / 1 / 3，不超过 max_speed）、绝对定位、勾选轴机械回零、停止滑台；工作原点（记录 / 回原点带速度倍率 / 恢复上一个 / 清除）；PGEA 夹爪（目标开口 + 力 %、全开、初始化 / 使能 / 断使能锁存 / 清错）；顶部“使能（两臂）/ 退出使能”。全部调原生接口，界面 µm 换成原生 mm。未启用的轴、未使能状态下运动按钮禁用（后端仍门控）。
+  - `NativeMemoryCard`：动作记忆列表（每秒刷新）、开始 / 结束保存 / 放弃记录、回放 / 暂停 / 继续 / 停止、删除。
+  - `Mc600ParamsCard`（左右各一）：读取全部轴参数；常用参数（高 / 低 / 回零速度、加速度、手动距离、反向间隙、补偿、软限位）可改，只提交改过的项（按物理轴），可选写 ROM；当量 / 信号电平只读。
+  - `useNativeAction`：执行中禁用按钮、显示结果（✓ / ✗ + 后端原因）、写日志面板。
+- 旧的 ManualControlPanel / MotionCard（Card 号、脉冲原点、每侧使能）不再挂载（文件第 5 步清理）；对应旧用例 26 个删除，新增 `SettingsView.motion.test.tsx` 7 个（侧别映射、µm→mm、速度档、未使能禁用、未启用轴、定位 / 回零掩码、工作原点显示与拒绝原因、夹爪力 %、动作回放、MC600 只写改动项）。vitest 518 passed。

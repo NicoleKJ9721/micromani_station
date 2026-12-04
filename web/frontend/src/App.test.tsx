@@ -1938,9 +1938,9 @@ describe('AppStation M0 frontend', () => {
     expect(window.location.pathname).toBe('/settings')
     expect(window.location.hash).toBe('#motion-right')
     await waitFor(() => {
-      expect(screen.getByText('\u53f3\u81c2\u8fd0\u52a8\u63a7\u5236\u5361 \u00b7 Card 1')).toBeInTheDocument()
+      expect(screen.getByText('MC600 · 硬件左臂')).toBeInTheDocument()       // B-35：运动 Tab 改为新平台卡片
     })
-    expect(screen.getByText('\u786c\u4ef6\u5de6\u4fa7\u901a\u9053')).toBeInTheDocument()
+    expect(screen.getByText('手动控制', { selector: 'strong' })).toBeInTheDocument()
   })
 
   it('maps manual motion stop to the backend command route', async () => {
@@ -2004,169 +2004,6 @@ describe('AppStation M0 frontend', () => {
     })
     await waitFor(() => expect(statusBar).toHaveTextContent('PICO 4 已连接'))
   })
-
-  it('renders hardware-specific settings from the reference manual', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    useTelemetryStore.setState((state) => ({
-      config: {
-        ...state.config,
-        teleop: { ...state.config.teleop, leftConnected: false, rightConnected: false },
-      },
-      // P0：使能入口在 live 遥测未建立时禁用；本用例需先模拟可用链路。
-      telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-      frame: {
-        ...state.frame,
-        halOk: true,
-        wsOk: true,
-        motionAxisEnabled: {
-          left: Array.from({ length: 6 }, () => false),
-          right: Array.from({ length: 6 }, () => false),
-        },
-      },
-      motionCommand: { left: initialMotionCommand(), right: initialMotionCommand() },
-    }))
-    render(
-      <MemoryRouter initialEntries={['/settings#motion-left']}>
-        <SettingsView />
-      </MemoryRouter>,
-    )
-    await waitFor(() => {
-      expect(screen.getByText('左臂运动控制卡 · Card 0')).toBeInTheDocument()
-    })
-    expect(screen.getByText('右臂运动控制卡 · Card 1')).toBeInTheDocument()
-    expect(screen.getByText('0,1,3,5,4,2')).toBeInTheDocument()
-    expect(screen.getByText('2,0,5,8,1,7')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: '安全与力觉' }))
-    await waitFor(() => {
-      expect(screen.getAllByText(/mN·m/).length).toBeGreaterThan(0)
-    })
-    fireEvent.click(screen.getByRole('tab', { name: '遥操作' }))
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('COM8')).toBeInTheDocument()
-    })
-    expect(screen.getByDisplayValue('COM9')).toBeInTheDocument()
-    const leftGripperCard = document.querySelector<HTMLElement>('#gripper-left')
-    const rightGripperCard = document.querySelector<HTMLElement>('#gripper-right')
-    expect(leftGripperCard).toHaveTextContent('COM9')
-    expect(leftGripperCard).toHaveTextContent('从站 9')
-    expect(rightGripperCard).toHaveTextContent('COM8')
-    expect(rightGripperCard).toHaveTextContent('从站 10')
-    expect(screen.getAllByText('0-26 mm').length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('tab', { name: '运动控制' }))
-    await waitFor(() => {
-      expect(screen.getAllByText('初始速度').length).toBeGreaterThan(0)
-    })
-    expect(screen.queryByText('最大加速度')).not.toBeInTheDocument()
-    expect(screen.getAllByText('加速时间').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('减速时间').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('相对工作原点位置').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('绝对软限位下限').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('命令力限制 N').length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('tab', { name: '系统连接' }))
-    await waitFor(() => {
-      expect(screen.getByText('HAL API 地址')).toBeInTheDocument()
-    })
-    expect(screen.queryByText(/\?\?\?\?/)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: '遥操作' }))
-    await waitFor(() => {
-      expect(screen.getAllByText('手册未给出').length).toBeGreaterThan(0)
-    })
-    fireEvent.click(screen.getByRole('tab', { name: '视觉' }))
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'PICO-4 视觉推流' })).toBeInTheDocument()
-    })
-    expect(screen.getByText('连接无线 ADB')).toBeInTheDocument()
-    expect(screen.getByText('重新识别网口')).toBeInTheDocument()
-    expect(screen.getByText('启动视觉')).toBeInTheDocument()
-    const globalCameraCard = document.querySelector<HTMLElement>('#camera-global')
-    const leftCameraCard = document.querySelector<HTMLElement>('#camera-left')
-    const rightCameraCard = document.querySelector<HTMLElement>('#camera-right')
-    expect(globalCameraCard).toBeTruthy()
-    expect(leftCameraCard).toBeTruthy()
-    expect(rightCameraCard).toBeTruthy()
-    for (const card of [globalCameraCard, leftCameraCard, rightCameraCard]) {
-      expect(card!.textContent).toContain('640x480')
-      expect(card!.textContent).toContain('应用参数')
-      expect(card!.textContent).toContain('重连预览')
-      expect(card!.textContent).toContain('Exposure')
-      expect(card!.textContent).toContain('Gain')
-    }
-    expect(within(globalCameraCard!).queryByRole('button', { name: '枚举' })).not.toBeInTheDocument()
-    expect(within(globalCameraCard!).queryByRole('button', { name: '重连' })).not.toBeInTheDocument()
-    expect(screen.getByText('选择硬件快照')).toBeInTheDocument()
-    expect(screen.getByText('保存硬件快照')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: '运动控制' }))
-    await waitFor(() => {
-      expect(screen.getAllByText('选择运动参数')).toHaveLength(2)
-    })
-    expect(screen.getAllByText('保存运动参数')).toHaveLength(2)
-    expect(screen.getAllByText('使能全部')[0].closest('button')).toBeEnabled()
-    expect(screen.getAllByText('记录工作原点')[0].closest('button')).toBeEnabled()
-    fireEvent.click(screen.getByRole('tab', { name: '遥操作' }))
-    await waitFor(() => {
-      expect(screen.getAllByText('连接主手').length).toBeGreaterThan(0)
-    })
-    expect(screen.getAllByText('回工作原点').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('平移比例').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('旋转比例').length).toBeGreaterThan(0)
-    expect(screen.queryByText('数据轮询周期 ms')).not.toBeInTheDocument()
-    expect(screen.getAllByText('命令更新周期 ms').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Off / Free').length).toBeGreaterThan(0)
-    expect(defaultConfig.teleop.stabilityMode).toBe('off')
-    expect(defaultConfig.teleop).not.toHaveProperty('engine')
-    expect(defaultConfig.teleop.controlMode).toBe('incremental_position')
-    expect(defaultConfig.teleop.mappingMode).toBe('direct')
-    expect(defaultConfig.teleop.nativeLoopHz).toBe(100)
-    expect(defaultConfig.teleop.swapHands).toBe(false)
-    expect(defaultConfig.teleop.swapTeleopChannels).toBe(true)
-    expect(defaultConfig.teleop.leftSoftLimitMin).toEqual([-25000, -37500, -37500, -5, -30, -7])
-    expect(defaultConfig.teleop.leftSoftLimitMax).toEqual([25000, 37500, 37500, 95, 30, 7])
-    expect(defaultConfig.teleop.rightEnabledAxes).toEqual([true, true, true, true, true, true])
-    expect(defaultConfig.teleop.rightSoftLimitMin).toEqual([-25000, -37500, -37500, -95, -30, -7])
-    expect(defaultConfig.teleop.rightSoftLimitMax).toEqual([25000, 37500, 37500, 5, 30, 7])
-    expect(defaultConfig.motion.rotationWorkLimits.left.roll).toEqual({ min: -5, max: 95 })
-    expect(defaultConfig.motion.rotationWorkLimits.left.pitch).toEqual({ min: -30, max: 30 })
-    expect(defaultConfig.cameras.tuning.global.autoExposure).toBe(true)
-    expect(defaultConfig.cameras.tuning.global.autoWhiteBalance).toBe(true)
-    expect(defaultConfig.cameras.tuning.wrist_left.autoExposure).toBe(true)
-    expect(defaultConfig.cameras.tuning.wrist_left.autoWhiteBalance).toBe(true)
-    expect(defaultConfig.cameras.tuning.wrist_right.autoExposure).toBe(true)
-    expect(defaultConfig.cameras.tuning.wrist_right.autoWhiteBalance).toBe(true)
-    expect(defaultConfig.motion.rotationWorkLimits.right.roll).toEqual({ min: -95, max: 5 })
-    expect(defaultConfig.motion.rotationWorkLimits.right.pitch).toEqual({ min: -30, max: 30 })
-    expect(defaultConfig.teleop.leftTranslationScale).toBe(1)
-    expect(defaultConfig.teleop.rightTranslationScale).toBe(1)
-    expect(defaultConfig.teleop.leftRotationScale).toBe(1)
-    expect(defaultConfig.teleop.rightRotationScale).toBe(1)
-    expect(defaultConfig.teleop.leftAxisOutputScale).toEqual([0.6, 0.5, 0.375, 0.6, 0.08, 0.1])
-    expect(defaultConfig.teleop.rightAxisOutputScale).toEqual([0.6, 0.5, 0.375, 0.6, 0.08, 0.001])
-    expect(defaultConfig.teleop.translationStartVelocityUmS).toBe(600)
-    expect(defaultConfig.teleop.translationMaxVelocityUmS).toBe(8000)
-    expect(defaultConfig.teleop.rotationStartVelocityDegS).toBe(1)
-    expect(defaultConfig.teleop.rotationMaxVelocityDegS).toBe(12)
-    expect(defaultConfig.teleop.motionProfileAccSec).toBe(0.05)
-    expect(defaultConfig.teleop.motionProfileDecSec).toBe(0.05)
-    expect(defaultConfig.teleop.translationPulseDeadband).toBe(2)
-    expect(defaultConfig.teleop.rotationPulseDeadband).toBe(2)
-    expect(defaultConfig.teleop.translationInputEpsilon).toBe(0.00002)
-    expect(defaultConfig.teleop.rotationInputEpsilon).toBe(0.03)
-    expect(defaultConfig.teleop.translationMinActivePulse).toBe(3)
-    expect(defaultConfig.teleop.rotationMinActivePulse).toBe(3)
-    expect(defaultConfig.teleop.continuousMicroConfirmTicks).toBe(0)
-    expect(defaultConfig.teleop.leftImpulseCoeff).toEqual([-5000000, -5000000, -10000000, 1667, 2500, -333.3333])
-    expect(defaultConfig.teleop.rightImpulseCoeff).toEqual([-5000000, 10000000, -5000000, 1667, -2500, 3333.333])
-    expect(defaultConfig.teleop.gripperTeleop.leftSourceHand).toBe('PhysicalLeft')
-    expect(defaultConfig.teleop.gripperTeleop.rightSourceHand).toBe('PhysicalRight')
-    expect(defaultConfig.teleop.gripperTeleop.rightGapInvert).toBe(false)
-    expect(defaultConfig.teleop.gripperTeleop.gripTorque).toBe(1)
-    expect(defaultConfig.teleop.gripperTeleop.releaseTorque).toBe(1)
-    expect(defaultConfig.gripper.icfTargetProtectionEnabled).toBe(true)
-    expect(defaultConfig.gripper.icfTargetMinGapMm).toBe(1.02)
-    expect(defaultConfig.motion.leftProfile.translation.maxSpeed).toBe(4000)
-    expect(defaultConfig.motion.leftProfile.rotation.maxSpeed).toBe(6)
-    expect(defaultConfig.motion.kinematics.rightPhysicalAxis).toEqual([2, 0, 5, 8, 1, 7])
-    expect(screen.queryByText(/OpenXR/)).not.toBeInTheDocument()
-  }, 30000)
 
   it('routes PICO vision controls through backend commands', async () => {
     window.history.pushState({}, '', '/settings#teleop')
@@ -2235,24 +2072,6 @@ describe('AppStation M0 frontend', () => {
     expect(within(forceCard!).getByText('已确认')).toBeInTheDocument()
   })
 
-  it('saves and applies a motion parameter snapshot from settings', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    await renderApp()
-    fireEvent.click(screen.getAllByText('保存运动参数')[0].closest('button')!)
-    const dialog = (await screen.findByText('保存左臂运动控制卡参数')).closest('[role="dialog"]') as HTMLElement
-    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '微装配运动默认' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(useTelemetryStore.getState().parameterSnapshots.some((snapshot) => snapshot.name === '微装配运动默认')).toBe(true))
-
-    fireEvent.click(screen.getAllByText('选择运动参数')[0].closest('summary')!)
-    fireEvent.click(await screen.findByText('微装配运动默认'))
-    expect(useTelemetryStore.getState().logs.at(-1)?.msg).toContain('左臂运动控制卡快照已应用')
-
-    fireEvent.click(screen.getAllByText('选择运动参数')[0].closest('summary')!)
-    fireEvent.click(await screen.findByLabelText('删除 微装配运动默认'))
-    await waitFor(() => expect(useTelemetryStore.getState().parameterSnapshots.some((snapshot) => snapshot.name === '微装配运动默认')).toBe(false))
-  }, 20000)
-
   it('shows before and after values before applying camera parameters', async () => {
     window.history.pushState({}, '', '/settings#camera-global')
     await renderApp()
@@ -2268,44 +2087,6 @@ describe('AppStation M0 frontend', () => {
     expect(within(dialog).getAllByText('Exposure').length).toBeGreaterThan(0)
     expect(within(dialog).getAllByText('Gain').length).toBeGreaterThan(0)
     expect(within(dialog).getByRole('button', { name: '确认应用' })).toBeInTheDocument()
-  }, 10000)
-
-  it('shows before and after state before recording the work origin', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    await renderApp()
-    const leftCard = document.querySelector<HTMLElement>('#motion-left')
-    expect(leftCard).toBeTruthy()
-
-    fireEvent.click(within(leftCard!).getByText('记录工作原点').closest('button')!)
-
-    const dialog = (await screen.findByText('左臂记录工作原点')).closest('[role="dialog"]') as HTMLElement
-    expect(dialog).toBeTruthy()
-    expect(within(dialog).getByText('当前')).toBeInTheDocument()
-    expect(within(dialog).getByText('将应用')).toBeInTheDocument()
-    expect(within(dialog).getByText('确认记录工作原点')).toBeInTheDocument()
-  }, 10000)
-
-  it('returns to saved hardware reference without mechanical seeking from the motion card', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    useTelemetryStore.getState().config.motion.homeReference.rightAxisConfirmed = [true, true, true, true, true, true]
-    const homeSpy = vi.spyOn(api, 'homeMotionSide').mockResolvedValue({ ok: true })
-    const returnSpy = vi.spyOn(api, 'returnHardwareReferenceSide').mockResolvedValue({ ok: true })
-    const captureSpy = vi.spyOn(api, 'captureMotionOrigin').mockResolvedValue({ ok: true })
-
-    await renderApp()
-    const leftCard = document.querySelector<HTMLElement>('#motion-left')
-    expect(leftCard).toBeTruthy()
-
-    await waitFor(() => expect(within(leftCard!).getByText('返回机械参考点').closest('button')).toBeEnabled())
-    fireEvent.click(within(leftCard!).getByText('返回机械参考点').closest('button')!)
-    fireEvent.click(within(leftCard!).getByRole('button', { name: '全选六轴' }))
-    fireEvent.click(within(leftCard!).getByRole('button', { name: '审阅返回动作' }))
-    const dialog = (await screen.findByText('左臂返回机械参考点')).closest('[role="dialog"]') as HTMLElement
-    fireEvent.click(within(dialog).getByText('确认返回机械参考点').closest('button')!)
-
-    await waitFor(() => expect(returnSpy).toHaveBeenCalledWith('right', ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']))
-    expect(homeSpy).not.toHaveBeenCalled()
-    expect(captureSpy).not.toHaveBeenCalled()
   }, 10000)
 
   it('executes settings gripper targets through operator-view side mapping even when cached enable flags are false', async () => {
@@ -2353,86 +2134,6 @@ describe('AppStation M0 frontend', () => {
     expect(useTelemetryStore.getState().config.gripper.targetRightMm).toBe(17)
   }, 10000)
 
-  it('records manual gripper targets with hardware sides mapped from operator controls even when cached enable flags are false', async () => {
-    window.history.pushState({}, '', '/settings#manual')
-    useTelemetryStore.setState((state) => ({
-      config: {
-        ...state.config,
-        gripper: {
-          ...state.config.gripper,
-          leftEnabled: false,
-          rightEnabled: false,
-          targetLeftMm: 7,
-          targetRightMm: 17,
-        },
-      },
-    }))
-    await renderApp()
-    fireEvent.click(screen.getByText('开始记录').closest('button')!)
-    const leftGripperCard = screen.getByText('左臂夹爪手动控制').closest('article')
-    const rightGripperCard = screen.getByText('右臂夹爪手动控制').closest('article')
-    expect(leftGripperCard).toBeTruthy()
-    expect(rightGripperCard).toBeTruthy()
-
-    fireEvent.click(within(leftGripperCard as HTMLElement).getByRole('button', { name: '执行目标' }))
-
-    const leftDialog = (await screen.findByText('左臂夹爪执行目标')).closest('[role="dialog"]') as HTMLElement
-    expect(leftDialog).toBeTruthy()
-    expect(within(leftDialog).getByText('当前')).toBeInTheDocument()
-    expect(within(leftDialog).getByText('将应用')).toBeInTheDocument()
-    expect(within(within(leftDialog).getByText('目标开合').closest('.action-compare-row') as HTMLElement).getByText('17.0 mm')).toBeInTheDocument()
-    fireEvent.click(within(leftDialog).getByText('确认执行').closest('button')!)
-    await waitFor(() => expect(useTelemetryStore.getState().manualControl.draftActions).toHaveLength(1))
-    expect(useTelemetryStore.getState().manualControl.draftActions[0]).toMatchObject({
-      type: 'gripper',
-      side: 'right',
-      command: 'target',
-      targetMm: 17,
-    })
-    expect(useTelemetryStore.getState().logs.some((log) => log.msg.includes('左夹爪 目标 17.0mm'))).toBe(true)
-
-    fireEvent.click(within(rightGripperCard as HTMLElement).getByRole('button', { name: '执行目标' }))
-
-    const rightDialog = (await screen.findByText('右臂夹爪执行目标')).closest('[role="dialog"]') as HTMLElement
-    expect(rightDialog).toBeTruthy()
-    expect(within(rightDialog).getByText('当前')).toBeInTheDocument()
-    expect(within(rightDialog).getByText('将应用')).toBeInTheDocument()
-    expect(within(within(rightDialog).getByText('目标开合').closest('.action-compare-row') as HTMLElement).getByText('7.0 mm')).toBeInTheDocument()
-    fireEvent.click(within(rightDialog).getByText('确认执行').closest('button')!)
-    await waitFor(() => expect(useTelemetryStore.getState().manualControl.draftActions).toHaveLength(2))
-    expect(useTelemetryStore.getState().manualControl.draftActions[1]).toMatchObject({
-      type: 'gripper',
-      side: 'left',
-      command: 'target',
-      targetMm: 7,
-    })
-    expect(useTelemetryStore.getState().logs.some((log) => log.msg.includes('右夹爪 目标 7.0mm'))).toBe(true)
-  }, 10000)
-
-  it('renders manual control instead of old jog/developer pages', async () => {
-    window.history.pushState({}, '', '/settings#manual')
-    await renderApp()
-    expect(screen.getAllByText('手动控制').length).toBeGreaterThan(0)
-    expect(screen.getByText('左臂手动控制')).toBeInTheDocument()
-    expect(screen.getByText('右臂手动控制')).toBeInTheDocument()
-    expect(screen.getByText('左臂夹爪手动控制')).toBeInTheDocument()
-    expect(screen.getByText('右臂夹爪手动控制')).toBeInTheDocument()
-    expect(screen.getAllByText(/um/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/°/).length).toBeGreaterThan(0)
-    expect(screen.queryByText('单轴点动')).not.toBeInTheDocument()
-    expect(screen.queryByText('力觉示波器')).not.toBeInTheDocument()
-    expect(screen.queryByText('开发者模式')).not.toBeInTheDocument()
-  })
-
-  it('enables Card 0 Yaw in manual controls', async () => {
-    window.history.pushState({}, '', '/settings#manual')
-    await renderApp()
-
-    const operatorLeftCard = screen.getByText('左臂手动控制').closest('article')
-    expect(operatorLeftCard).toBeTruthy()
-    expect(within(operatorLeftCard!).getByRole('button', { name: 'Yaw' })).toBeEnabled()
-  })
-
   it('allows the Card 0 Yaw teleop axis mask to be controlled', async () => {
     window.history.pushState({}, '', '/settings#teleop-right')
     await renderApp()
@@ -2444,35 +2145,6 @@ describe('AppStation M0 frontend', () => {
     const yawSwitch = within(yawRow!).getByRole('checkbox')
     expect(yawSwitch).toBeEnabled()
     expect(yawSwitch).toBeChecked()
-  })
-
-  it('records arm and gripper manual actions into replay memory', async () => {
-    window.history.pushState({}, '', '/settings#manual')
-    useTelemetryStore.setState((state) => ({
-      config: {
-        ...state.config,
-        gripper: { ...state.config.gripper, leftEnabled: true },
-      },
-    }))
-    await renderApp()
-    fireEvent.click(screen.getByText('开始记录').closest('button')!)
-    const leftArmCard = screen.getByText('左臂手动控制').closest('article')
-    const leftGripperCard = screen.getByText('左臂夹爪手动控制').closest('article')
-    expect(leftArmCard).toBeTruthy()
-    expect(leftGripperCard).toBeTruthy()
-    fireEvent.click(within(leftArmCard as HTMLElement).getByText('+100um').closest('button')!)
-    fireEvent.click(within(leftGripperCard as HTMLElement).getByText(/打\s*开/).closest('button')!)
-    const actions = useTelemetryStore.getState().manualControl.draftActions
-    expect(actions[0]).toMatchObject({ type: 'arm-axis', side: 'right', axis: 'X' })
-    expect(actions[1]).toMatchObject({ type: 'gripper', side: 'right', command: 'open' })
-    expect(screen.getAllByText(/左臂 X \+100\.0um/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText('左夹爪 打开').length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByText('保存动作记忆').closest('button')!)
-    expect(screen.getByText('动作记忆 1')).toBeInTheDocument()
-    expect(screen.getByText(/2 steps/)).toBeInTheDocument()
-    fireEvent.click(screen.getByText('回放').closest('button')!)
-    expect(useTelemetryStore.getState().manualControl.replayingMemoryId).not.toBeNull()
-    expect(useTelemetryStore.getState().logs.at(-1)?.msg).toContain('Manual memory replay queued')
   })
 
   it('runs test fixture hardware commands without backend calls', async () => {
@@ -2605,122 +2277,4 @@ describe('AppStation M0 frontend', () => {
     expect(disconnectSpy).not.toHaveBeenCalled()
   })
 
-  it('renders work origin controls and the startup return switch', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    await renderApp()
-    expect(screen.getAllByText('记录工作原点')).toHaveLength(2)
-    expect(screen.getAllByText('返回机械参考点')).toHaveLength(2)
-    expect(screen.getByText('恢复上个工作原点')).toBeInTheDocument()
-    expect(screen.queryByText('设为采集零点')).not.toBeInTheDocument()
-    expect(screen.queryByText('清除零点')).not.toBeInTheDocument()
-    expect(screen.getAllByText('Roll -5~95° / Pitch ±30° · Yaw ±7°').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Roll -95~5° / Pitch ±30° · Yaw ±7°').length).toBeGreaterThan(0)
-    expect(screen.queryByText(/Yaw disabled/)).not.toBeInTheDocument()
-    expect(screen.queryByText('Card 0 Yaw disabled')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: '系统连接' }))
-    expect(screen.queryByText('开机回工作原点')).not.toBeInTheDocument()
-  })
-
-  it('disables restoring the previous work origin when the backup is outside effective limits', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    vi.spyOn(api, 'fetchMotionOrigin').mockResolvedValue({
-      ok: true,
-      data: {
-        origin: {
-          ...defaultConfig.motion.origin,
-          previousValid: true,
-        },
-        previousRestore: {
-          available: true,
-          restorable: false,
-          message: 'left Yaw work origin exceeds soft limit: 300.000 not in [-7.000, 7.000]',
-        },
-      },
-    })
-    const restoreSpy = vi.spyOn(api, 'restorePreviousMotionOrigin')
-
-    await renderApp()
-
-    const hardwareLeftCard = document.querySelector<HTMLElement>('#motion-right')
-    expect(hardwareLeftCard).toBeTruthy()
-    await waitFor(() => expect(within(hardwareLeftCard!).getByText('备份不可恢复')).toBeInTheDocument())
-    expect(within(hardwareLeftCard!).getByText(/left Yaw work origin exceeds soft limit/)).toBeInTheDocument()
-    const restoreButton = within(hardwareLeftCard!).getByText('恢复上个工作原点').closest('button')
-    expect(restoreButton).toBeDisabled()
-
-    fireEvent.click(restoreButton!)
-
-    expect(restoreSpy).not.toHaveBeenCalled()
-  }, 10000)
-
-  it('updates the work origin state when the side controls are used', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    await renderApp()
-    const leftCard = document.querySelector<HTMLElement>('#motion-left')
-    expect(leftCard).toBeTruthy()
-
-    fireEvent.click(within(leftCard!).getByText('记录工作原点').closest('button')!)
-    fireEvent.click((await screen.findByText('确认记录工作原点')).closest('button')!)
-    await waitFor(() => expect(within(leftCard!).getByText('已记录')).toBeInTheDocument())
-    await waitFor(() => expect(within(leftCard!).getByText(/工作原点位置：左\[/)).toBeInTheDocument())
-    await waitFor(() => expect(useTelemetryStore.getState().logs.some((log) => log.msg.includes('工作原点位置：左['))).toBe(true))
-  }, 10000)
-
-  it('overwrites a drifted motion origin without a second confirmation and warns', async () => {
-    window.history.pushState({}, '', '/settings#motion-left')
-    const drift: api.MotionOriginCaptureDrift = {
-      requiresConfirmation: true,
-      thresholds: { translationUm: 5000, rotationDeg: 1 },
-      sides: [
-        {
-          side: 'right',
-          baseline: 'current',
-          axes: [
-            {
-              axis: 'X',
-              deltaPulse: 100000,
-              deltaUi: 20000,
-              absDeltaUi: 20000,
-              unit: 'um',
-              threshold: 5000,
-            },
-          ],
-        },
-      ],
-    }
-    const nextOrigin = {
-      ...defaultConfig.motion.origin,
-      rightValid: true,
-      rightPulse: [100000, 0, 0, 0, 0, 0],
-    }
-    const savedConfig = structuredClone(defaultConfig)
-    savedConfig.motion = {
-      ...savedConfig.motion,
-      origin: nextOrigin,
-    }
-    const captureSpy = vi.spyOn(api, 'captureMotionOrigin')
-      .mockResolvedValueOnce({
-        ok: true,
-        data: {
-          origin: nextOrigin,
-          config: savedConfig,
-          originCaptureDrift: drift,
-        },
-      })
-
-    await renderApp()
-    const leftCard = document.querySelector<HTMLElement>('#motion-left')
-    expect(leftCard).toBeTruthy()
-
-    fireEvent.click(within(leftCard!).getByText('记录工作原点').closest('button')!)
-    fireEvent.click((await screen.findByText('确认记录工作原点')).closest('button')!)
-
-    await waitFor(() => expect(useTelemetryStore.getState().config.motion.origin.rightPulse[0]).toBe(100000))
-    expect(captureSpy).toHaveBeenCalledTimes(1)
-    expect(captureSpy).toHaveBeenCalledWith('right')
-    expect(screen.queryByText('左臂工作原点漂移过大')).not.toBeInTheDocument()
-    await waitFor(() => expect(useTelemetryStore.getState().logs.some((log) =>
-      log.level === 'WARNING' && log.msg.includes('左.X 20000 um') && log.msg.includes('恢复上个工作原点'))).toBe(true))
-    expect(useTelemetryStore.getState().config.motion.homeReference.rightPulse).toEqual(defaultConfig.motion.homeReference.rightPulse)
-  }, 10000)
 })

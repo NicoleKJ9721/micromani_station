@@ -15,9 +15,7 @@ import { useLocation } from 'react-router-dom'
 import { ActionCompareModal } from '../components/ActionCompareModal'
 import {
   applyConfig,
-  fetchMotionOrigin,
   mockMode,
-  type MotionPreviousRestoreStatus,
 } from '../api'
 import {
   hardwareSideForOperatorSide,
@@ -30,7 +28,9 @@ import { reportedForceDanger } from '../forceDisplay'
 import { normalizeConfig, queueSettingsWrite, useTelemetryStore } from '../stores/telemetry'
 import { canAcknowledgeControlSafety } from '../utils/controlSafety'
 import { GripperCard } from './settings/GripperCards'
-import { MotionCard } from './settings/MotionCards'
+import { NativeManualPanel } from './settings/native/NativeManualPanel'
+import { NativeMemoryCard } from './settings/native/NativeMemoryCard'
+import { Mc600ParamsCard } from './settings/native/Mc600ParamsCard'
 import { TeleopHandCard } from './settings/TeleopHandCard'
 import { MicroscopeCameraCard } from './settings/MicroscopeCameraCard'
 import { CameraCard } from './settings/CameraCard'
@@ -38,7 +38,6 @@ import { WristCameraIdentification } from '../components/WristCameraIdentificati
 import { ForceSensorCard } from './settings/ForceSensorCard'
 import { GripperForceCard } from './settings/GripperForceCard'
 import { useJodellCapture } from './settings/useJodellCapture'
-import { ManualControlPanel } from './settings/ManualControlPanel'
 import { HalCard } from './settings/HalCard'
 import { SafetyCard } from './settings/SafetyCard'
 import { PicoVisionCard } from './settings/PicoVisionCard'
@@ -112,7 +111,6 @@ export function SettingsView() {
   const dangerIndex = useTelemetryStore((state) => activeTab === 'force' ? reportedForceDanger(state) : null)
   const forceLeft = useFrameField((frame) => activeTab === 'force' ? frame.forceLeft : emptyValues, numberArrayEqual)
   const forceRight = useFrameField((frame) => activeTab === 'force' ? frame.forceRight : emptyValues, numberArrayEqual)
-  const jointPositions = useFrameField((frame) => activeTab === 'motion' ? frame.jointPositions : emptyValues, numberArrayEqual)
   const gripperPositions = useFrameField((frame) => activeTab === 'motion' || activeTab === 'teleop' ? frame.gripperPositions : emptyValues, numberArrayEqual)
   const cameras = useTelemetryStore((state) => activeTab === 'vision' ? state.frame.cameras : emptyCameras)
   const forceStatus = useTelemetryStore((state) => activeTab === 'force' ? state.frame.forceStatus : undefined)
@@ -133,17 +131,6 @@ export function SettingsView() {
   const acknowledgeSafety = useTelemetryStore((state) => state.acknowledgeSafety)
   const triggerEmergencyStop = useTelemetryStore((state) => state.triggerEmergencyStop)
   const issueManualGripperMove = useTelemetryStore((state) => state.issueManualGripperMove)
-  const manualControl = useTelemetryStore((state) => state.manualControl)
-  const selectManualAxis = useTelemetryStore((state) => state.selectManualAxis)
-  const setManualAxisStep = useTelemetryStore((state) => state.setManualAxisStep)
-  const setManualSpeedMode = useTelemetryStore((state) => state.setManualSpeedMode)
-  const issueManualAxisMove = useTelemetryStore((state) => state.issueManualAxisMove)
-  const startManualRecording = useTelemetryStore((state) => state.startManualRecording)
-  const stopManualRecording = useTelemetryStore((state) => state.stopManualRecording)
-  const saveManualMemory = useTelemetryStore((state) => state.saveManualMemory)
-  const replayManualMemory = useTelemetryStore((state) => state.replayManualMemory)
-  const pauseManualReplay = useTelemetryStore((state) => state.pauseManualReplay)
-  const deleteManualMemory = useTelemetryStore((state) => state.deleteManualMemory)
   const parameterSnapshots = useTelemetryStore((state) => state.parameterSnapshots)
   const saveParameterSnapshot = useTelemetryStore((state) => state.saveParameterSnapshot)
   const applyParameterSnapshot = useTelemetryStore((state) => state.applyParameterSnapshot)
@@ -151,7 +138,6 @@ export function SettingsView() {
   const deleteParameterSnapshot = useTelemetryStore((state) => state.deleteParameterSnapshot)
 
   const [pendingComparison, setPendingComparison] = useState<PendingComparison | null>(null)
-  const [previousRestoreStatus, setPreviousRestoreStatus] = useState<MotionPreviousRestoreStatus | null>(null)
   const [snapshotDraft, setSnapshotDraft] = useState<{ scope: ParameterSnapshotScope; name: string } | null>(null)
   const [pendingReturnOriginSide, setPendingReturnOriginSide] = useState<RobotSide | null>(null)
   const returnOriginLock = useRef<RobotSide | null>(null)
@@ -201,15 +187,6 @@ export function SettingsView() {
       setApplyingConfig(false)
     }
   }
-
-  const refreshMotionOriginStatus = useCallback(() => fetchMotionOrigin()
-    .then((response) => setPreviousRestoreStatus(response.data?.previousRestore ?? null))
-    .catch((error) => injectLog('WARNING', `motion origin status fetch failed: ${commandErrorMessage(error)}`, '[HAL]')),
-  [injectLog])
-
-  useEffect(() => {
-    void refreshMotionOriginStatus()
-  }, [refreshMotionOriginStatus])
 
   const openSnapshotModal = (scope: ParameterSnapshotScope) => setSnapshotDraft({ scope, name: defaultSnapshotName(scope) })
   const snapshotMenu = (scope: ParameterSnapshotScope) => ({
@@ -345,56 +322,28 @@ export function SettingsView() {
 
       {activeTab === 'motion' ? (
         <section className="hardware-settings-page">
-          <div className="module-group">
+          <div className="module-group" id="manual">
             <div className="module-group-head">
               手动控制
-              <small>点动 · 夹爪开合 · 动作回放</small>
+              <small>点动 · 绝对定位 · 回零 · 工作原点 · 夹爪（门控在后端）</small>
             </div>
-            <ManualControlPanel
-              positions={jointPositions}
-              grippers={gripperPositions}
-              config={config}
-              updateConfig={updateConfig}
-              manualControl={manualControl}
-              selectManualAxis={selectManualAxis}
-              setManualAxisStep={setManualAxisStep}
-              setManualSpeedMode={setManualSpeedMode}
-              issueManualAxisMove={issueManualAxisMove}
-              issueManualGripperMove={issueManualGripperMove}
-              triggerEmergencyStop={triggerEmergencyStop}
-              startManualRecording={startManualRecording}
-              stopManualRecording={stopManualRecording}
-              saveManualMemory={saveManualMemory}
-              replayManualMemory={replayManualMemory}
-              pauseManualReplay={pauseManualReplay}
-              deleteManualMemory={deleteManualMemory}
-              injectLog={injectLog}
-              requestComparison={setPendingComparison}
-            />
+            <NativeManualPanel />
           </div>
-          <div className="module-group">
+          <div className="module-group" id="memory">
             <div className="module-group-head">
-              运动控制卡
-              <small>轴映射 · 软限位 · 工作原点</small>
+              动作记忆
+              <small>记录手动动作 · 按序回放</small>
+            </div>
+            <NativeMemoryCard />
+          </div>
+          <div className="module-group" id="motion-left">
+            <div className="module-group-head">
+              MC600 控制器参数
+              <small>读取 · 修改常用参数 · 回读校验 · 写 ROM</small>
             </div>
             <div className="hardware-settings-grid">
-              {sideOrder.map((side) => (
-                <MotionCard
-                  key={side}
-                  side={side}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  positions={jointPositions}
-                  injectLog={injectLog}
-                  triggerEmergencyStop={triggerEmergencyStop}
-                  snapshotMenu={snapshotMenu}
-                  openSnapshotModal={openSnapshotModal}
-                  requestComparison={setPendingComparison}
-                  previousRestoreStatus={previousRestoreStatus}
-                  refreshMotionOriginStatus={refreshMotionOriginStatus}
-                />
-              ))}
+              <Mc600ParamsCard hw="hw_left" />
+              <Mc600ParamsCard hw="hw_right" />
             </div>
           </div>
         </section>

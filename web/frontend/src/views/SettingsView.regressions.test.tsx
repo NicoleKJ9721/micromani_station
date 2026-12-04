@@ -406,29 +406,4 @@ describe('设置迁移回归', () => {
     expect(apply).toHaveBeenCalledTimes(1)
   })
 
-  it('运动快照删除不会应用该快照', async () => {
-    useTelemetryStore.getState().saveParameterSnapshot('motion-left', '待删除运动快照')
-    const snapshot = useTelemetryStore.getState().parameterSnapshots[0]
-    const apply = vi.spyOn(useTelemetryStore.getState(), 'applyParameterSnapshot')
-    await show('motion-right')
-    const card = within(document.getElementById('motion-right')!)
-    fireEvent.click(card.getByText('选择运动参数'))
-    fireEvent.click(card.getByRole('button', { name: '删除 待删除运动快照' }))
-    expect(useTelemetryStore.getState().parameterSnapshots.find((item) => item.id === snapshot.id)).toBeUndefined()
-    expect(apply).not.toHaveBeenCalled()
-  })
-
-  it('手动时钟只在运动 Tab 挂载，并在离开时停止', async () => {
-    vi.useFakeTimers()
-    const interval = vi.spyOn(window, 'setInterval')
-    const clear = vi.spyOn(window, 'clearInterval')
-    await show('storage')
-    expect(interval.mock.calls.filter((call) => call[1] === 250)).toHaveLength(0)
-    fireEvent.click(screen.getByRole('tab', { name: '运动控制' }))
-    const callIndex = interval.mock.calls.findIndex((call) => call[1] === 250)
-    expect(callIndex).toBeGreaterThanOrEqual(0)
-    const timer = interval.mock.results[callIndex].value
-    fireEvent.click(screen.getByRole('tab', { name: '系统连接' }))
-    expect(clear).toHaveBeenCalledWith(timer)
-  })
 })

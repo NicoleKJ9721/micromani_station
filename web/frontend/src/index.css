@@ -5996,3 +5996,71 @@ select {
   opacity: 0.38;
   cursor: not-allowed;
 }
+
+/* B-35 五-E 第 3 步：设置页原生控件（沿用旧界面卡片样式） */
+.native-manual {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.native-axis-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.native-axis-table th,
+.native-axis-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--color-border, #e5e7eb);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.native-axis-table th {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.native-axis-disabled {
+  opacity: 0.45;
+}
+
+.native-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border, #e5e7eb);
+}
+
+.native-result {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md, 6px);
+}
+
+.native-result.ok {
+  color: var(--color-success, #16a34a);
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.native-result.fail {
+  color: var(--color-error, #dc2626);
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.native-param-table {
+  display: block;
+  overflow-x: auto;
+}
+
+.native-param-input {
+  width: 84px;
+  padding: 2px 4px;
+  font-size: 12px;
+  border: 1px solid var(--color-border, #d1d5db);
+  border-radius: 4px;
+}
