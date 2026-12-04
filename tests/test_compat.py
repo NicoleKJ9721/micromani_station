@@ -130,6 +130,15 @@ def native_transport(calls):
             return httpx.Response(200, json={"success": False, "message": "还有故障"})
         if request.url.path.startswith("/api/datasets"):
             return httpx.Response(200, json={"ok": True, "data": {"datasets": []}, "ts": 1})
+        if request.url.path == "/api/origin":
+            return httpx.Response(200, json={"hw_left": {"current": [1.0, 2.0, 3.0, 0.5, 0.0, 0.0], "t": 10.0,
+                                                         "previous": None},
+                                             "hw_right": {"current": None, "previous": None, "t": None}})
+        if request.url.path == "/api/force/hw_right/tare":
+            return httpx.Response(200, json={"success": False, "message": "右侧离线"})
+        if request.method == "POST" and request.url.path.split("/")[2] in ("safety", "arm", "manual", "origin",
+                                                                          "gripper", "force"):
+            return httpx.Response(200, json={"success": True, "message": "ok"})
         return httpx.Response(404, json={"detail": "nope"})
     return httpx.MockTransport(handler)
 
@@ -179,7 +188,7 @@ def test_forwarding_passthrough_and_not_implemented():
     c.patch("/api/datasets/ds1/episodes/episode_000001", json={"status": "valid"})
     assert calls[-1][:2] == ("PATCH", "/api/datasets/ds1/episodes/episode_000001")
     assert json.loads(calls[-1][3]) == {"status": "valid"}
-    r = c.post("/api/motion/home_all")
+    r = c.post("/api/auto/start")
     assert r.status_code == 501 and r.json()["detail"]["code"] == "NOT_IMPLEMENTED"
     assert c.get("/api/settings").json()["force"]["source"] == "hkvl_serial"
     hw = c.get("/api/hardware/status").json()
@@ -189,3 +198,42 @@ def test_forwarding_passthrough_and_not_implemented():
     assert c.get("/api/replay/status").json()["data"]["active"] is False
     assert c.get("/api/models").json()["data"]["models"] == [] and c.get("/api/fine_tune/jobs").json()["ok"]
     assert "previousRestore" in c.get("/api/motion/origin").json()["data"]
+
+
+def test_phase2_manual_safety_gripper_force_origin():
+    calls = []
+    c = make_client(calls)
+    sent = lambda: (calls[-1][0], calls[-1][1], json.loads(calls[-1][3]) if calls[-1][3] else None)  # noqa: E731
+    r = c.post("/api/motion/right/enable_all").json()                   # 快照已是 ARMED → 不再发
+    assert r["ok"] and "两臂" in r["data"]["message"] and not calls
+    c.post("/api/motion/left/disable_all")
+    assert sent()[:2] == ("POST", "/api/safety/disarm")
+    c.post("/api/motion/left/stop")
+    assert sent()[:2] == ("POST", "/api/arm/hw_left/stop")
+    c.post("/api/motion/right/home", json={"axes": ["X", "Yaw"]})
+    assert sent() == ("POST", "/api/manual/hw_right/home", {"axes": 0b100001})
+    c.post("/api/motion/manual_axis_move", json={"side": "left", "axis": "Z", "direction": -1, "step": 50,
+                                                 "speedMode": "medium"})
+    assert sent() == ("POST", "/api/manual/hw_left/jog", {"axis": 2, "delta": -0.05, "speed": 0.0})   # µm → mm
+    c.post("/api/motion/manual_axis_move", json={"side": "right", "axis": "Roll", "direction": 1, "step": 0.5,
+                                                 "speedMode": "fine"})
+    m = sent()[2]
+    assert m["axis"] == 3 and m["delta"] == 0.5 and 0 < m["speed"] < 2.0
+    assert c.post("/api/motion/manual_axis_move", json={"side": "up", "axis": "X", "direction": 1, "step": 1,
+                                                        "speedMode": "fine"}).status_code == 404
+    calls.clear()
+    assert c.post("/api/motion/home_all").json()["ok"]
+    assert [x[1] for x in calls] == ["/api/origin/hw_left/goto", "/api/origin/hw_right/goto"]
+    o = c.post("/api/motion/left/origin/capture").json()["data"]["origin"]
+    assert o["leftValid"] and not o["rightValid"] and o["leftPulse"][:3] == [1000.0, 2000.0, 3000.0]
+    assert c.get("/api/settings").json()["motion"]["origin"]["valid"] is False      # 不显示旧平台机器的原点
+    c.post("/api/gripper/left/command", json={"side": "left", "command": "target", "targetMm": 4.5,
+                                              "forceLimitN": 2.0})
+    assert sent() == ("POST", "/api/gripper/hw_left/move", {"opening_mm": 4.5, "force_pct": 100, "speed_pct": 50})
+    c.post("/api/gripper/right/command", json={"side": "right", "command": "open"})
+    assert sent()[2]["opening_mm"] == 10.0 and sent()[2]["force_pct"] == 20
+    c.post("/api/gripper/right/command", json={"side": "right", "command": "home"})
+    assert sent()[1] == "/api/gripper/hw_right/initialize"
+    assert c.post("/api/gripper/right/command", json={"side": "right", "command": "stop"}).json()["ok"] is False
+    r = c.post("/api/sensors/tare").json()
+    assert r["ok"] is False and "右侧离线" in r["message"]

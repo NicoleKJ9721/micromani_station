@@ -100,6 +100,9 @@ def web_checks(port: int, spin) -> None:
         assert tele["halOk"] and tele["forceStatus"]["sides"]["left"]["healthy"], tele["forceStatus"]
     assert httpx.get("http://127.0.0.1:18082/api/settings", timeout=3).json()["force"]["source"] == "hkvl_serial"
     assert httpx.get("http://127.0.0.1:18082/api/datasets", timeout=5).json()["ok"]
+    r = httpx.post("http://127.0.0.1:18082/api/motion/manual_axis_move", timeout=5,    # 兼容层第 2 期：就绪态点动被原生门控拒绝
+                   json={"side": "right", "axis": "Z", "direction": 1, "step": 10, "speedMode": "fine"}).json()
+    assert r["ok"] is False and "ARMED" in r["message"], r
     r = httpx.post(f"{base}/api/gripper/hw_left/initialize", timeout=15).json()
     assert r["success"], r
     r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.1}, timeout=5).json()

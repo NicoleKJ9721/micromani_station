@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import math
 import time
@@ -27,6 +26,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from micromani_hw.runtime.manual import manual_config
 from micromani_hw.web import compat_defaults
 
 HW_SIDE = {"hw_left": "left", "hw_right": "right"}        # 旧平台“硬件左 / 右通道”
@@ -220,6 +220,10 @@ def app_config(station: Any, web_cfg: dict[str, Any]) -> dict[str, Any]:
                           recordFps=int(rec.get("fps", 30)), recordForce=bool(rec.get("record_force", True)))
     cam = cfg["cameras"]
     cam["microscopeEnabled"] = bool((web_cfg.get("camera_info") or {}).get("microscope", {}).get("connected"))
+    motion = cfg["motion"]
+    motion["origin"] = origin_payload({})["origin"]            # 旧默认里是旧平台机器的原点，不能显示
+    if isinstance(motion.get("homeReference"), dict):
+        motion["homeReference"]["valid"] = False
     cfg["platform"] = {"name": "micromani_station", "middleware": "ROS 2 Humble", "teleop": "PICO 4",
                        "gripper": "DH PGEA-2-10", "force": "HKVL-36A", "slide": "MC600",
                        "contract": web_cfg.get("contract")}
@@ -245,6 +249,43 @@ def hardware_status(snap: dict[str, Any]) -> dict[str, Any]:
         "runtime": {"backendDeployment": {"restartRequired": False, "message": "", "latestPath": None},
                     "halDeployment": {"restartRequired": False, "message": "", "components": {}}},
     }
+
+
+AXIS_INDEX = {"X": 0, "Y": 1, "Z": 2, "Roll": 3, "Pitch": 4, "Yaw": 5}
+SPEED_SCALE = {"fine": 0.25, "medium": 1.0, "coarse": 3.0}     # × 默认点动速度（不超过最大速度）
+SIDE_HW = {"left": "hw_left", "right": "hw_right"}              # 旧接口里的 side 是硬件侧
+
+
+def ui_semantic(values: list[float] | None) -> list[float]:
+    """语义位置（mm / °）→ 旧界面单位（µm / °）。"""
+    if not values:
+        return []
+    return [_f(v) * 1000.0 if i < 3 else _f(v) for i, v in enumerate(values[:6])]
+
+
+def origin_payload(origins: dict[str, Any]) -> dict[str, Any]:
+    """原生 /api/origin → 旧 MotionOriginResponse.data。
+    旧平台按脉冲存原点；新平台按语义位置存，这里的 *Pulse 数组装的是语义位置（µm / °），只供显示。"""
+    left, right = origins.get("hw_left") or {}, origins.get("hw_right") or {}
+    lc, rc, lp, rp = left.get("current"), right.get("current"), left.get("previous"), right.get("previous")
+    ts = max(_f(left.get("t")), _f(right.get("t")))
+    origin = {"valid": bool(lc and rc), "leftValid": bool(lc), "rightValid": bool(rc),
+              "leftPulse": ui_semantic(lc), "rightPulse": ui_semantic(rc), "updatedAt": int(ts * 1000),
+              "previousValid": bool(lp or rp), "previousLeftPulse": ui_semantic(lp),
+              "previousRightPulse": ui_semantic(rp), "previousUpdatedAt": 0, "unit": "semantic_um_deg"}
+    offset = {"valid": True, "leftValid": True, "rightValid": True, "leftPulseDelta": [0.0] * 6,
+              "rightPulseDelta": [0.0] * 6, "updatedAt": int(ts * 1000)}
+    prev = bool(lp or rp)
+    return {"origin": origin, "workOriginOffset": offset,
+            "previousRestore": {"available": prev, "restorable": prev,
+                                "message": "可恢复上一个工作原点" if prev else "没有上一个工作原点"}}
+
+
+def gripper_force_pct(force_n: float | None) -> int:
+    """旧界面夹持力上限（N）→ PGEA 力百分比：20 %≈0.8 N … 100 %≈2 N（单爪）。"""
+    if force_n is None or not math.isfinite(force_n):
+        return 20
+    return int(min(100, max(20, round(20 + (force_n - 0.8) / 1.2 * 80))))
 
 
 class ControlLease:
@@ -273,6 +314,10 @@ def create_compat_app(backend: Any, station: Any, web_cfg: dict[str, Any], event
     app = FastAPI(title="micromani old-frontend compat", docs_url=None, redoc_url=None)
     ctx = CompatContext(station)
     lease = ControlLease()
+    try:
+        manual_cfg = manual_config(station)
+    except ValueError:
+        manual_cfg = None
     client = httpx.AsyncClient(base_url=native_base, timeout=90.0, transport=transport)
 
     async def native(method: str, path: str, **kw) -> Any:
@@ -316,13 +361,11 @@ def create_compat_app(backend: Any, station: Any, web_cfg: dict[str, Any], event
     def rec_status() -> dict[str, Any]:
         return envelope(record_status(backend.snapshot()))
 
-    # 只读占位：让对应页面显示“空”而不是报错（真正功能在后续期次）
     @app.get("/api/motion/origin")
-    def motion_origin() -> dict[str, Any]:
-        motion = app_config(station, web_cfg)["motion"]
-        return envelope({k: copy.deepcopy(motion.get(k)) for k in ("origin", "homeReference", "workOriginOffset")}
-                        | {"previousRestore": {"available": False, "restorable": False,
-                                               "message": "新平台工作原点在“手动”页记录（第 2 期接入）"}})
+    async def motion_origin() -> dict[str, Any]:
+        return envelope(origin_payload(await native("GET", "/api/origin")))
+
+    # 只读占位：让对应页面显示“空”而不是报错（真正功能在后续期次）
 
     @app.get("/api/teleop/mapping/status")
     def mapping_status() -> dict[str, Any]:
@@ -354,6 +397,145 @@ def create_compat_app(backend: Any, station: Any, web_cfg: dict[str, Any], event
     @app.post("/api/runtime/shutdown")
     async def runtime(_req: Request) -> dict[str, Any]:
         return envelope({"note": "新平台由 ROS 2 launch 管理进程，页面关闭不释放硬件"})
+
+    # ------------------------------------------------------------ 第 2 期：手动 / 安全 / 夹爪 / 力（转发原生，门控在原生）
+    def hw_of(side: str) -> str:
+        if side not in SIDE_HW:
+            raise HTTPException(404, {"code": "UNKNOWN_SIDE", "message": f"未知侧 {side}"})
+        return SIDE_HW[side]
+
+    def axes_mask(axes: Any) -> int:
+        mask = 0
+        for a in axes or []:
+            if a not in AXIS_INDEX:
+                raise HTTPException(422, {"code": "BAD_AXIS", "message": f"未知轴 {a}"})
+            mask |= 1 << AXIS_INDEX[a]
+        return mask
+
+    async def body_of(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    async def both(calls: list[tuple[str, str, dict[str, Any] | None]]) -> dict[str, Any]:
+        """对两臂各发一次；任一失败 → ok=false，消息合并。"""
+        msgs, ok = [], True
+        for method, path, js in calls:
+            r = await native(method, path, json=js) if js is not None else await native(method, path)
+            ok = ok and r.get("success", True) is not False
+            msgs.append(str(r.get("message", "")))
+        res = {"success": ok, "message": "；".join(m for m in msgs if m)}
+        return command_result(res)
+
+    @app.post("/api/motion/{side}/enable_all")
+    async def enable_all(side: str) -> dict[str, Any]:
+        hw_of(side)
+        state = int((backend.snapshot().get("safety") or {}).get("state", 0))
+        if state in ENABLED_STATES:
+            return envelope({"message": "已使能（新平台两臂同时使能）"})
+        r = await native("POST", "/api/safety/arm")
+        if r.get("success") is not False:
+            r["message"] = f"{r.get('message', '已使能')}（新平台两臂同时使能）"
+        return command_result(r)
+
+    @app.post("/api/motion/{side}/disable_all")
+    async def disable_all(side: str) -> dict[str, Any]:
+        hw_of(side)
+        r = await native("POST", "/api/safety/disarm")
+        if r.get("success") is not False:
+            r["message"] = f"{r.get('message', '已去使能')}（新平台两臂同时去使能）"
+        return command_result(r)
+
+    @app.post("/api/motion/{side}/stop")
+    async def side_stop(side: str) -> dict[str, Any]:
+        return command_result(await native("POST", f"/api/arm/{hw_of(side)}/stop"))
+
+    @app.post("/api/motion/{side}/home")
+    async def side_home(side: str, request: Request) -> dict[str, Any]:
+        hw = hw_of(side)
+        mask = axes_mask((await body_of(request)).get("axes"))
+        return command_result(await native("POST", f"/api/manual/{hw}/home", json={"axes": mask}))
+
+    @app.post("/api/motion/{side}/return_home_reference")
+    async def side_return_origin(side: str) -> dict[str, Any]:
+        return command_result(await native("POST", f"/api/origin/{hw_of(side)}/goto", json={}))
+
+    @app.post("/api/motion/home_all")
+    async def home_all() -> dict[str, Any]:          # 旧平台语义：两臂回工作原点（不是机械寻零）
+        return await both([("POST", f"/api/origin/{hw}/goto", {}) for hw in ("hw_left", "hw_right")])
+
+    @app.post("/api/motion/manual_axis_move")
+    async def manual_axis_move(request: Request) -> dict[str, Any]:
+        b = await body_of(request)
+        hw = hw_of(str(b.get("side")))
+        axis = b.get("axis")
+        if axis not in AXIS_INDEX or b.get("direction") not in (-1, 1):
+            raise HTTPException(422, {"code": "BAD_REQUEST", "message": "axis / direction 不合法"})
+        i = AXIS_INDEX[axis]
+        step = abs(_f(b.get("step")))
+        delta = b["direction"] * (step / 1000.0 if i < 3 else step)          # µm → mm；转角保持度
+        mcfg = manual_cfg
+        speed = 0.0
+        scale = SPEED_SCALE.get(str(b.get("speedMode")), 1.0)
+        if mcfg is not None and scale != 1.0:
+            speed = min(mcfg.default_speed[i] * scale, mcfg.max_speed[i])
+        return command_result(await native("POST", f"/api/manual/{hw}/jog",
+                                           json={"axis": i, "delta": delta, "speed": speed}))
+
+    @app.post("/api/motion/{side}/origin/capture")
+    async def origin_capture(side: str) -> dict[str, Any]:
+        r = await native("POST", f"/api/origin/{hw_of(side)}/record")
+        if r.get("success") is False:
+            return command_result(r)
+        return envelope(origin_payload(await native("GET", "/api/origin")) | {"message": r.get("message", "")})
+
+    @app.post("/api/motion/origin/capture")
+    async def origin_capture_all() -> dict[str, Any]:
+        r = await both([("POST", f"/api/origin/{hw}/record", None) for hw in ("hw_left", "hw_right")])
+        if not r.get("ok"):
+            return r
+        return envelope(origin_payload(await native("GET", "/api/origin")))
+
+    @app.post("/api/motion/{side}/origin/clear")
+    async def origin_clear(side: str) -> dict[str, Any]:
+        r = await native("POST", f"/api/origin/{hw_of(side)}/clear")
+        return command_result(r) if r.get("success") is False else envelope(
+            origin_payload(await native("GET", "/api/origin")))
+
+    @app.post("/api/motion/origin/restore_previous")
+    async def origin_restore() -> dict[str, Any]:
+        r = await both([("POST", f"/api/origin/{hw}/restore", None) for hw in ("hw_left", "hw_right")])
+        return r if not r.get("ok") else envelope(origin_payload(await native("GET", "/api/origin")))
+
+    @app.post("/api/gripper/{side}/command")
+    async def gripper_command(side: str, request: Request) -> dict[str, Any]:
+        hw = hw_of(side)
+        b = await body_of(request)
+        cmd = b.get("command")
+        if cmd in ("enable", "disable"):
+            return command_result(await native("POST", f"/api/gripper/{hw}/{cmd}"))
+        if cmd == "home":
+            return command_result(await native("POST", f"/api/gripper/{hw}/initialize"))
+        stroke = 10.0
+        target = {"open": stroke, "close": 0.0}.get(cmd)
+        if cmd == "target":
+            target = min(stroke, max(0.0, _f(b.get("targetMm"), -1.0)))
+            if _f(b.get("targetMm"), -1.0) < 0:
+                raise HTTPException(422, {"code": "BAD_REQUEST", "message": "targetMm 缺失"})
+        if target is None:
+            return {"ok": False, "message": f"新平台夹爪不支持“{cmd}”（PGEA 到位即停）", "ts": now_ms()}
+        return command_result(await native("POST", f"/api/gripper/{hw}/move", json={
+            "opening_mm": target, "force_pct": gripper_force_pct(b.get("forceLimitN")), "speed_pct": 50}))
+
+    @app.post("/api/force/{side}/tare")
+    async def force_tare(side: str) -> dict[str, Any]:
+        return command_result(await native("POST", f"/api/force/{hw_of(side)}/tare"))
+
+    @app.post("/api/sensors/tare")
+    async def sensors_tare() -> dict[str, Any]:
+        return await both([("POST", f"/api/force/{hw}/tare", None) for hw in ("hw_left", "hw_right")])
 
     # ------------------------------------------------------------ 数据集（B-32 已是旧形状：直通）
     @app.api_route("/api/datasets", methods=["GET"])

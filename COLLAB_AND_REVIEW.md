@@ -300,7 +300,7 @@ micromani_station/
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃；Round 20：**质检与数据集复核后端完成**（三级建议、meta/episodes.jsonl、旧平台形状的 /api/datasets 接口）；数据集页前端随旧界面迁移再接） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
-| `B-35` | **P1（M5）** | `web/compat` & 旧前端 | 沿用旧平台前端：在网关加“旧前端兼容层”（旧接口形状 + /ws 遥测帧 + 控制租约），按页分 5 期迁移，规划见五-D。 | `OPEN`（Round 21：第 1 期完成——兼容层骨架 + /ws 遥测 / 租约 + 总览；第 2–5 期待做） |
+| `B-35` | **P1（M5）** | `web/compat` & 旧前端 | 沿用旧平台前端：在网关加“旧前端兼容层”（旧接口形状 + /ws 遥测帧 + 控制租约），按页分 5 期迁移，规划见五-D。 | `OPEN`（Round 22：第 1、2 期完成——总览 + 手动 / 安全 / 夹爪 / 力 / 工作原点；第 3–5 期待做） |
 | `B-22` | **P1（M2）** | `runtime/xr_bridge` & `pico_bridge` | PICO 4 通路：复用 XRoboToolkit（不自研 Unity 客户端）；`pico_bridge` 120 Hz 轮询 SDK，时间戳前进才发布 `/pico/state`（RELIABLE）；0.5 s 无新帧报未连接；`xr_sim` 假 SDK 支持冻结时间戳；安装与自检见 `docs/PICO4_XRoboToolkit.md`。 | `FIXED`（Round 11，未复评） |
 | `B-23` | **P1（安全）** | `runtime/teleop` & `teleop_mapper` | Round 9 评审 ①：进入 TELEOP 首帧不得无条件下发夹爪全开。实现为对位接管：订阅 `/<hw>/gripper/state`，扳机对应开口与夹爪实际开口相差 ≤ 0.5 mm 才开始跟随；实际开口未知（未初始化 / 离线 / 锁存 / 过期）不接管；任何门控失效后重新对位。 | `FIXED`（Round 12，未复评） |
 | `B-24` | **P2（跟踪安全）** | `runtime/teleop` | Round 9 评审 ②：离合接合期间，原始位姿单帧跳变 > 8 cm 或 > 15° → 立即松离合，且必须先松开握持键（≤ clutch_off）才能重新接合；未接合时跳变不拦。 | `FIXED`（Round 12，未复评） |
@@ -1212,3 +1212,17 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **测试**：新增 `test_compat.py`（遥测帧逐项按旧前端解析规则检查、单位 / 侧别 / 过期置零 / 急停锁存、租约唯一与释放、观察者、日志、转发 ok=false、数据集直通、501、占位接口）；launch 测试在真 ROS 栈上连 18082 `/ws` 校验遥测帧与 `/api/settings`、`/api/datasets`。全部测试 264 passed。
 
 **下一步**：第 2 期——手动 / 安全页（使能 / 去使能、点动、绝对定位、回零、夹爪、工作原点）映射到原生 `/api/manual/*`、`/api/safety/*`、`/api/gripper/*`。
+
+### [2026-12-04] `[Opus 5.5]` Round 22：B-35 第 2 期——手动 / 安全 / 夹爪 / 力 / 工作原点
+
+旧接口里的 `side` 是**硬件侧**（旧前端 `operatorSideForHardwareSide(side)` 只用于显示），全部转发原生接口，门控与软限位检查都在原生侧，兼容层只做单位与形状翻译：
+- `POST /api/motion/{side}/enable_all | disable_all` → 原生 `safety/arm | disarm`。新平台两臂共用一个安全状态，所以是**两臂同时**使能 / 去使能（回包消息里写明）；已在 ARMED / TELEOP / RECORDING 时使能直接返回成功。
+- `POST /api/motion/manual_axis_move {side, axis, direction, step, speedMode}` → `manual/{hw}/jog`：平移 µm → mm、转角保持度；speedMode fine / medium / coarse = 默认点动速度 × 0.25 / 1 / 3（不超过 `nodes.manual.max_speed`）。
+- `POST /api/motion/{side}/stop` → `arm/{hw}/stop`；`/{side}/home {axes:["X",…]}` → `manual/{hw}/home`（语义轴掩码，机械寻零）；`/{side}/return_home_reference` 与 `/motion/home_all` → 回工作原点（`origin/{hw}/goto`；旧平台 home_all 的语义就是回工作原点，不是寻零）。`positive_limit_reference` 仍 501。
+- 工作原点：`GET /api/motion/origin` 读原生 `/api/origin`；`/{side}/origin/capture | clear`、`/motion/origin/capture`、`/motion/origin/restore_previous` → `origin/{hw}/record | clear | restore`。旧形状的 `leftPulse / rightPulse` 里装的是语义位置（µm / °，`unit: semantic_um_deg`），只供显示。`/api/settings` 里旧平台那台机器的原点值清掉（valid=false）。
+- `POST /api/gripper/{side}/command`：enable / disable → 同名；home → initialize；open / close / target → `gripper/{hw}/move`（0–10 mm），`forceLimitN` 换算成 PGEA 力百分比（0.8 N→20 %、2 N→100 %，夹在 20–100）；stop 不支持（PGEA 到位即停），返回 ok=false。
+- `POST /api/force/{side}/tare`、`/api/sensors/tare`（两侧）→ 原生 `force/{hw}/tare`。
+
+**测试**：`test_compat` 加第 2 期用例（每个接口的目标路径与请求体、µm→mm、速度档、轴掩码、两臂合并结果、原点形状、力百分比）；launch 测试经 18082 在就绪态点动，被原生门控以“ARMED”拒绝。全部测试 265 passed。
+
+**下一步**：第 3 期——录制会话页（`/api/record/session/create|finish`、`episode/save|discard`、`reset/skip`）映射到原生 `recorder/*` 与 `safety/start_recording|stop_recording`。
