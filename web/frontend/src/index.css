@@ -239,3 +239,20 @@ h2, h3 { margin: 0; }
 .toast { padding: 9px 13px; border-radius: 10px; font-size: 13px; max-width: 440px; border: 1px solid; box-shadow: var(--shadow-md); }
 .toast-ok { background: #13281f; border-color: rgba(47,191,138,.5); color: #8fe3c2; }
 .toast-err { background: #2b1519; border-color: rgba(255,90,106,.5); color: #ffb3bb; }
+
+/* 手动面板（B-30） */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { background: transparent; border: 0; color: var(--tx2); padding: 3px 9px; font-size: 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--pri); color: #fff; }
+.manual-why { font-size: 12px; margin-bottom: 6px; }
+.axes.manual td { padding: 3px 6px; }
+.jog-btns { display: flex; gap: 4px; justify-content: flex-end; }
+.home-pick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.probe-wrap { margin-top: 8px; max-height: 320px; overflow: auto; font-size: 12px; }
+.axes.probe td, .axes.probe th { padding: 2px 6px; }
+.manual-ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; }
+.manual-ctl .small { margin-left: auto; font-size: 11px; }
+input.num { width: 64px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; color: var(--tx); padding: 3px 6px; font-size: 12px; font-family: inherit; }
+input.num.bad { border-color: var(--err); }
+.goto { display: flex; gap: 2px; justify-content: flex-end; align-items: center; }

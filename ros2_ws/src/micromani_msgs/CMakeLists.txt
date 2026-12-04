@@ -20,6 +20,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CameraStatus.msg"
   "msg/ForceStatus.msg"
   "srv/SetDataset.srv"
+  "srv/MoveAxes.srv"
+  "srv/Home.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
 

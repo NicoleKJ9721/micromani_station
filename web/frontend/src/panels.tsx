@@ -4,8 +4,9 @@ import type {
 } from "./types";
 import { GEAR_LABEL, GRIP_LABEL, THERMAL_LABEL } from "./types";
 import { Badge, Bar, Button, Card, Dot, KV, fmt, isStale, type Tone } from "./ui";
+import { ManualPanel } from "./manual";
 
-export type Act = (path: string, label: string) => void;
+export type Act = (path: string, label: string, body?: unknown) => unknown;
 export type Busy = (path: string) => boolean;
 
 const OP_LABEL: Record<OperatorSide, string> = { left: "操作者左手", right: "操作者右手" };
@@ -135,9 +136,9 @@ export function TeleopStrip({ t, idx }: { t: TeleopState | null; idx: 0 | 1 }) {
   );
 }
 
-export function SideColumn({ side, station, arm, grip, teleop, act, busy }: {
+export function SideColumn({ side, station, arm, grip, teleop, armed, act, busy }: {
   side: OperatorSide; station: StationConfig; arm?: ArmState | null; grip?: GripperState | null;
-  teleop: TeleopState | null; act: Act; busy: Busy;
+  teleop: TeleopState | null; armed: boolean; act: Act; busy: Busy;
 }) {
   const hw = station.operator_to_hw[side];
   const idx = side === "left" ? 0 : 1;
@@ -149,6 +150,7 @@ export function SideColumn({ side, station, arm, grip, teleop, act, busy }: {
       </div>
       <TeleopStrip t={teleop} idx={idx} />
       <ArmPanel hw={hw} cfg={station.arms[hw]} station={station} arm={arm} act={act} busy={busy} />
+      <ManualPanel hw={hw} cfg={station.arms[hw]} station={station} arm={arm} armed={armed} act={act} busy={busy} />
       <GripperPanel hw={hw} g={grip} maxMm={station.gripper_max_mm} act={act} busy={busy}
         synced={teleop && !isStale(teleop) ? teleop.gripper_synced[idx] : undefined} />
     </div>

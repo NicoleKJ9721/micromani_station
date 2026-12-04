@@ -64,6 +64,7 @@ export interface StationConfig {
   cameras: string[];
   camera_info: Record<string, CameraInfo>;
   recording_available: boolean;
+  manual: { max_step: number[]; default_speed: number[]; max_speed: number[] } | null;   // 手动面板（B-30），语义轴序
 }
 
 export interface Fresh {

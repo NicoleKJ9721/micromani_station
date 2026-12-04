@@ -1,0 +1,8 @@
+# 手动绝对移动（物理轴序，控制器单位）。/<hw>/arm/move —— 只在 ARMED 且非遥操作时执行，否则拒绝。
+# 语义轴换算、单步上限、软限位检查在调用方（网页网关的手动面板，micromani_hw.runtime.manual）。
+float64[6] position
+uint8 axis_mask
+float64[6] velocity            # 0 = 驱动默认速度
+---
+bool success
+string message

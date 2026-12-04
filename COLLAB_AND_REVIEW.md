@@ -295,8 +295,8 @@ micromani_station/
 | `B-27` | **P1（M4）** | `recorder` & `lerobot_writer` | 录制链路：旧契约特征 + 两进程（ROS 3.10 组帧 / Python 3.12 LeRobot 写入）+ 旁路文件 + episode 服务。 | `DONE`（Round 15；相机图像随 B-28 接入） |
 | `B-28` | **P1（M2）** | `camera_node` | UVC 相机节点（V4L2 MJPG、单调时钟、预览流、共享内存全分辨率帧）。 | `DONE`（Round 16；真机到后填设备路径并验证）|
 | `B-29` | **P2（M2）** | `hkvl_node` | HKVL-36A 六维力：移植旧解析、模拟器、去皮、过载联动 safety。 | `DONE`（Round 16；真机到后填设备路径并验证）|
-| `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 回零 / 探底向导。 | `OPEN`（规划，第 4 项） |
-| `B-31` | **P2（M5）** | web & 各节点参数 | 在线参数配置与 overrides.yaml 持久化。 | `OPEN`（规划，第 5 项） |
+| `B-30` | **P2（M5）** | `mc600_node` & web | 手动点动 / 绝对定位 / 回零 / 读控制器参数。 | `DONE`（Round 17；真机首次回零前须核对原点开关）|
+| `B-31` | **P1（M5）** | web & 各节点参数 | “硬件设置”页：按旧平台设置页逐卡补齐参数设置与调试功能（清单见五-C），overrides.yaml 持久化 + 参数快照。 | `OPEN`（下一步，用户反馈“设置参数和调试功能缺很多”） |
 | `B-32` | **P2（M5）** | web & recorder | 录制面板与 episode 质检。 | `PARTIAL`（Round 15：网页内设数据集 / 开始 / 停止 / 保存 / 丢弃已完成；数据集页与质检待做） |
 | `B-33` | **P3** | `pico_bridge` | 力超阈值手柄震动 / 头显显微画面（视 SDK 能力）。 | `OPEN`（规划，第 7 项） |
 | `B-34` | **P3** | `teleop_mapper` | 绕指尖旋转（需机构尺寸）。 | `OPEN`（规划，第 8 项） |
@@ -328,6 +328,26 @@ micromani_station/
 | 6 | B-32 | **M5 录制面板与质检** | 网页：数据集 / episode 列表、开始 / 保存 / 丢弃、每 episode 质量统计（复用旧平台质量指标：帧数、对齐异常、最大力、静止比例……） | 录制、保存、丢弃全部在网页完成 |
 | 7 | B-33 | 力超阈值手柄震动、头显内显微画面（可选） | 先核实 XRoboToolkit SDK 是否支持震动（`send_bytes_to_device` / `device_control_json`） | 视 SDK 能力而定 |
 | 8 | B-34 | 绕指尖旋转（TCP pivot） | 需要转台中心到指尖的机构尺寸；`frame` 设计已预留 | 待尺寸 |
+
+### 五-C、参数设置与调试功能缺口（对照旧平台“硬件设置”页，Round 17 盘点）
+
+用户反馈（2026-12-04）：界面缺很多设置参数与调试功能；点动三档步长不够用。旧平台 `frontend/src/views/SettingsView.tsx` 下有 11 张卡，逐张对照新平台硬件（MC600 / PGEA / HKVL / PICO / UVC）后的缺口与做法：
+
+| 卡片 | 旧平台有的 | 新平台现状 | 计划 |
+| --- | --- | --- | --- |
+| 运动参数（MotionCards） | 每轴物理轴号 / 语义轴映射、脉冲当量、初速 / 最大速度 / 加减速时间、软限位上下限（表内编辑）、工作原点记录 / 恢复、机械参考点 | 只读显示软限位；映射只能改 yaml | 表内编辑 axis_map / axis_sign / enabled / 软限位；MC600 轴参数（HIGH/LOW/HOME_SPD、ACC、软限位、脉冲 / 编码器当量）读写（写控制器需 ARMED 外 + 二次确认）；**工作原点**：记录当前位置为原点，界面位置显示切换“绝对 / 相对原点”，恢复上个原点 |
+| 手动控制（ManualControlPanel） | 平移 / 旋转步长、速度档位、单次上限、相对原点显示、软限位余量、**动作记忆与回放** | B-30：步长 0.1 µm–1 mm + 自定义、速度、绝对定位、回零 | 补：相对原点显示、软限位余量、动作记录 / 回放（逐条执行、可暂停） |
+| 安全（SafetyCard） | 力警告 / 急停阈值、watchdog ms、回放跟踪偏差停机、锁存原因 | 阈值只在 yaml | 在线改 force_warn / estop、following_error_limit、watchdog；显示锁存原因 |
+| 遥操作（TeleopHandCard） | 平移 / 旋转比例、死区、单步上限、命令周期、目标臂、稳定模式 | 只在 yaml | 在线改 teleop_mapper 增益 / 死区 / 步长 / 回差 / 摇杆速度，手 → 臂映射 |
+| 夹爪（GripperCards / GripperForceCard） | 端口 / 从站 / 波特率、目标开度、行程、夹持力 / 速度、回零 / 打开 / 停止、诊断日志、力标定 | 初始化 / 使能 / 清错 | 手动开度滑块 + 力 / 速度百分比、开 / 合 / 停；遥操作开合范围与夹持力参数在线改；寄存器读回 |
+| 六维力（ForceSensorCard） | 端口 / 波特率 / 协议、低通截止、采样率、轴方向矩阵、量程、统计、导出曲线 | 去皮、健康 | 在线改低通截止、axis_sign；统计（均值 / 标准差 / 峰峰）；导出最近 N 秒 CSV |
+| 相机（CameraCard / Microscope） | 设备选择 / 识别、分辨率、FPS、曝光 / 增益、帧延迟 | 预览 + 健康 | 设备列表（/dev/v4l/by-id）选择、分辨率 / FPS、V4L2 控件（曝光、增益、白平衡、自动曝光）在线调 |
+| 存储（StorageCard） | 数据集根目录、录制 FPS、录制力反馈、视频 CRF | 网页可开数据集 | 根目录、fps、record_force、编码器选择 |
+| 参数快照 | 保存 / 选择硬件参数快照 | 无 | `config/overrides.yaml` + `config/snapshots/*.yaml`，加载 = 合并后重启相关节点 |
+| 通信诊断（HalCard） | 运动线程 Hz、遥测新鲜度 | 操作台有频率 | 汇总各节点频率、串口错误计数、最近故障 |
+| PICO 推流（PicoVisionCard） | ADB / IP / 推流 | 无 | 并入 B-33 |
+
+**方法**：网页新增“硬件设置”页（复用旧平台卡片划分）；参数写入走 ROS 参数服务（节点里 `add_on_set_parameters_callback` 白名单 + 校验，能热生效的立即生效，不能的提示重启该节点）；保存到 `config/overrides.yaml`（launch 合并在 sides.yaml 之上）；控制器侧参数（MC600 Para）走 `mc600_node` 服务，只在非遥操作时写并回读校验。
 
 **依赖硬件、到货后做**：B-14（缓停实测）、B-17（跟随误差阈值）、B-20（遥操作标定）、各轴映射与方向、MC600 运动中改目标实测、PGEA 寄存器核对、PICO 真机联调（B-22）、udev 序列号。
 
@@ -1065,3 +1085,15 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **测试**：新增 `test_camera.py`、`test_hkvl.py`；`test_recording` / `test_gateway` / `test_lerobot_writer`（相机帧经共享内存写进 LeRobot 视频再读回、亮度随帧号对应）/ `test_ros_launch`（合成相机、MJPEG、HKVL 全链路、录制带图像特征）扩充。全量 **219 passed**。
 
 **遗留**：显微 4K 实时编码（h264 vs h264_nvenc）与 HKVL 方向符号都要真机验证；相机 / HKVL 设备路径待硬件到后按 by-id 填写（B-14）。下一步 B-30（手动点动 / 回零 / 探针）。
+
+### [2026-12-04] `[Opus 5.5]` Round 17：B-30 手动点动 / 绝对定位 / 回零 / 读控制器参数——未等复评
+
+**做了什么**
+- `ArmLoop` 新增手动操作：`manual_move`（物理轴绝对移动）、`home`（控制器 0xA1，速度取控制器 HOME_SPD 参数，≤0 拒绝）、`probe`（只读全部轴参数 + 输入口，复用 `tools/mc600_probe.py` 只读部分）。门控 `set_manual_allowed`（只在 ARMED），遥操作 / 急停锁存 / 急停闸门期间拒绝；排队到循环线程后执行前再查一次。手动移动后该轴 `_last_sent` 清空，遥操作下一目标必重发。
+- `mc600_node`：`/<hw>/arm/move`（新 `MoveAxes.srv`）、`/<hw>/arm/home`（新 `Home.srv`）、`/<hw>/arm/probe`（Trigger，message 为 JSON），放在阻塞服务回调组。
+- `runtime/manual.py`（纯逻辑）：语义轴 ↔ 物理轴（axis_map / axis_sign），单步上限（`nodes.manual.max_step`，可配），**越软限位直接拒绝不截断**；连续点动以上一点动目标为基准（2 s 内），离开 ARMED 或被拒后改用实际位置；绝对定位只受软限位约束。
+- 网关：`POST /api/manual/{hw}/jog|goto|home`、`POST /api/arm/{hw}/probe`；网关做语义换算与检查后调驱动，驱动按安全状态再查一次。
+- 网页“设备”页每臂加“手动”卡：步长 0.1 / 1 / 10 / 100 µm / 1 mm（旋转 0.001–10°）+ 自定义；速度可输入；每轴 −/+ 点动、绝对目标输入“移动到”（超 1 mm / 5° 二次确认，超软限位输入框标红禁用）；勾选轴回零（确认框提示原点开关核对）；读控制器参数表。
+- 测试：`test_manual.py`（换算、门控、单步、软限位、连点基准、绝对定位、ArmLoop 门控 / 回零 / 读参数），`test_gateway` 手动路由，launch 测试 ARMED 下实际点动 / 越限拒绝 / 回零 / 读参数。全部测试 231 passed。
+
+**用户反馈**：步长三档不够（已改）；设置参数和调试功能缺很多 → 盘点见五-C，B-31 提为 P1，下一步做。

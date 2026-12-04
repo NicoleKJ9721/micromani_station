@@ -6,6 +6,7 @@
   读    /dev/shm/micromani_cam_<key>（相机帧环，网页预览 /api/camera/<key>/mjpeg）
   调用  /safety/*、/<hw>/gripper/*、/<hw>/arm/stop、/recorder/save_episode|discard_episode（std_srvs/Trigger，白名单见 gateway.py）
         /recorder/set_dataset（micromani_msgs/SetDataset）
+        /<hw>/arm/move（MoveAxes）、/<hw>/arm/home（Home）、/<hw>/arm/probe（Trigger）——手动面板（B-30）
   服务  http://<host>:<port>/        Web 界面（web/dist）
         ws://<host>:<port>/ws        状态快照（push_hz，默认 10 Hz）
 
@@ -35,11 +36,12 @@ from rosidl_runtime_py.convert import message_to_ordereddict
 from std_srvs.srv import Trigger
 
 from micromani_hw.config import load
+from micromani_hw.runtime.manual import ManualCore, manual_config
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
                                       Previewer, create_app, web_config)
 from micromani_msgs.msg import (ArmState, CameraStatus, ForceStatus, GripperCommand, GripperState, RecorderStatus, SafetyStatus,
                                 TeleopStatus, XrState)
-from micromani_msgs.srv import SetDataset
+from micromani_msgs.srv import Home, MoveAxes, SetDataset
 
 STATE_NAME = {SafetyStatus.OFFLINE: "OFFLINE", SafetyStatus.READY: "READY", SafetyStatus.ARMED: "ARMED",
               SafetyStatus.TELEOP: "TELEOP", SafetyStatus.RECORDING: "RECORDING",
@@ -116,18 +118,22 @@ class WebGatewayNode(Node):
         group = ReentrantCallbackGroup()
         names = [f"/safety/{n}" for n in SAFETY_ACTIONS]
         names += [f"/{hw}/gripper/{n}" for hw in self.hw_sides for n in GRIPPER_ACTIONS]
-        names += [f"/{hw}/arm/{n}" for hw in self.hw_sides for n in ARM_ACTIONS]
+        names += [f"/{hw}/arm/{n}" for hw in self.hw_sides for n in (*ARM_ACTIONS, "probe")]
         names += [f"/{hw}/force/{n}" for hw in self.hw_sides for n in FORCE_ACTIONS]
         names += [f"/recorder/{n}" for n in RECORDER_ACTIONS.values()]
         self._trigger_clients = {n: self.create_client(Trigger, n, callback_group=group) for n in names}
         self._dataset_client = self.create_client(SetDataset, "/recorder/set_dataset", callback_group=group)
+        self._move_clients = {hw: self.create_client(MoveAxes, f"/{hw}/arm/move", callback_group=group) for hw in self.hw_sides}
+        self._home_clients = {hw: self.create_client(Home, f"/{hw}/arm/home", callback_group=group) for hw in self.hw_sides}
+        manual = ManualCore(cfg.arms, manual_config(cfg))
 
         try:
             previewer = Previewer()
         except ImportError:                                   # 没有 OpenCV：只是没有预览
             previewer = None
             self.get_logger().warning("没有 OpenCV，相机预览不可用")
-        app = create_app(self, web_config(cfg, recording), self.events, static_dir, push_hz, previewer, preview_fps)
+        app = create_app(self, web_config(cfg, recording, manual), self.events, static_dir, push_hz, previewer, preview_fps,
+                         manual=manual)
         ucfg = dict(host=self.host, port=self.port, log_level="warning", lifespan="off")
         try:                                                  # 预览是长连接：退出时最多等 1 s
             server_cfg = uvicorn.Config(app, timeout_graceful_shutdown=1, **ucfg)
@@ -218,16 +224,47 @@ class WebGatewayNode(Node):
         cli = self._trigger_clients.get(service)
         if cli is None:
             return False, f"未开放的服务 {service}"
+        return self._call(cli, Trigger.Request(), service, timeout_s)
+
+    @staticmethod
+    def _call(cli, req, service: str, timeout_s: float) -> tuple[bool, str]:
         if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
             return False, f"服务 {service} 不可用（对应节点未启动？）"
         done = threading.Event()
-        fut = cli.call_async(Trigger.Request())
+        fut = cli.call_async(req)
         fut.add_done_callback(lambda _f: done.set())
         if not done.wait(timeout_s):
             cli.remove_pending_request(fut)
             return False, f"{service} 超时（{timeout_s:.0f} s）"
         res = fut.result()
         return bool(res.success), str(res.message)
+
+    def call_move(self, hw, position, axis_mask, velocity, timeout_s):
+        cli = self._move_clients.get(hw)
+        if cli is None:
+            return False, f"没有臂 {hw}"
+        req = MoveAxes.Request(axis_mask=int(axis_mask))
+        req.position = [float(v) for v in position]
+        req.velocity = [float(v) for v in velocity]
+        return self._call(cli, req, f"/{hw}/arm/move", timeout_s)
+
+    def call_home(self, hw, axis_mask, timeout_s):
+        cli = self._home_clients.get(hw)
+        if cli is None:
+            return False, f"没有臂 {hw}"
+        return self._call(cli, Home.Request(axis_mask=int(axis_mask)), f"/{hw}/arm/home", timeout_s)
+
+    def call_probe(self, hw, timeout_s):
+        return self.call_trigger(f"/{hw}/arm/probe", timeout_s)
+
+    def arm_feedback(self, hw):
+        now = time.monotonic()
+        with self._lock:
+            arm, safety = self._latest.get(f"arm/{hw}"), self._latest.get("safety")
+        state = int(safety[1].state) if safety is not None and now - safety[0] < 1.0 else None
+        if arm is None or not arm[1].online:
+            return None, float("inf"), state
+        return [float(v) for v in arm[1].cmd_pos], now - arm[0], state
 
     def call_set_dataset(self, name: str, task: str, timeout_s: float) -> tuple[bool, str]:
         cli = self._dataset_client

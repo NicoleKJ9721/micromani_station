@@ -174,7 +174,7 @@ export default function App() {
             {(["left", "right"] as const).map((side) => {
               const hw = station.operator_to_hw[side];
               return <SideColumn key={side} side={side} station={station} arm={snap?.arms[hw]} grip={snap?.grippers[hw]}
-                teleop={snap?.teleop ?? null} act={act} busy={busy} />;
+                teleop={snap?.teleop ?? null} armed={st === S.ARMED} act={act} busy={busy} />;
             })}
             <aside className="side">
               <div className="side-head"><h2>输入与事件</h2></div>

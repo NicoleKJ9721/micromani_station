@@ -1,0 +1,5 @@
+# 控制器回零（0xA1，速度取控制器 HOME_SPD 参数）。/<hw>/arm/home —— 只在 ARMED 且非遥操作时执行。
+uint8 axis_mask                # 物理轴位掩码
+---
+bool success
+string message

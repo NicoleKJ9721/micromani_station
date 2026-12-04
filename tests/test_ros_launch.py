@@ -93,17 +93,50 @@ def web_checks(port: int, spin) -> None:
         assert json.loads(ws.recv(timeout=3))["safety"]["state"] == 1
     r = httpx.post(f"{base}/api/gripper/hw_left/initialize", timeout=15).json()
     assert r["success"], r
+    r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.1}, timeout=5).json()
+    assert not r["success"] and "ARMED" in r["message"], r                       # 就绪态不许点动
     r = httpx.post(f"{base}/api/safety/arm", timeout=5).json()
     assert r["success"], r
     deadline = time.monotonic() + 3
     while httpx.get(f"{base}/api/snapshot", timeout=1).json()["safety"]["state"] != 2:
         assert time.monotonic() < deadline, "使能后快照未进入 ARMED"
         time.sleep(0.05)
+    manual_checks(base)
     assert httpx.post(f"{base}/api/safety/disarm", timeout=5).json()["success"]
     assert httpx.post(f"{base}/api/safety/bogus", timeout=2).status_code == 404
     time.sleep(0.3)
     texts = [e["text"] for e in httpx.get(f"{base}/api/snapshot", timeout=1).json()["events"]]
     assert any("就绪 → 已使能" in x for x in texts) and any("硬件左臂 夹爪初始化" in x for x in texts), texts
+
+
+def manual_checks(base: str) -> None:
+    """B-30：ARMED 下点动 / 回零 / 读参数走通，越软限位被拒（模拟器）。"""
+    import httpx                                           # noqa: PLC0415
+    arm = lambda: httpx.get(f"{base}/api/snapshot", timeout=1).json()["arms"]["hw_right"]   # noqa: E731
+
+    def wait_pos(i: int, v: float, timeout_s: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout_s
+        while abs(arm()["cmd_pos"][i] - v) > 1e-4:
+            assert time.monotonic() < deadline, f"轴 {i} 未到 {v}：{arm()['cmd_pos']}"
+            time.sleep(0.05)
+
+    for _ in range(2):
+        r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 2, "delta": 0.1}, timeout=5).json()
+        assert r["success"], r
+    assert r["target"] == pytest.approx(0.2)                                    # 连点：以上一目标为基准
+    wait_pos(2, 0.2)
+    for k in range(7):                                                           # yaw 软限位 ±7.5°，单步 1°
+        r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 5, "delta": 1.0}, timeout=5).json()
+        assert r["success"], (k, r)
+    r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 5, "delta": 1.0}, timeout=5).json()
+    assert not r["success"] and "软限位" in r["message"], r
+    r = httpx.post(f"{base}/api/manual/hw_right/jog", json={"axis": 0, "delta": 5.0}, timeout=5).json()
+    assert not r["success"] and "单步" in r["message"], r
+    r = httpx.post(f"{base}/api/manual/hw_right/home", json={"axes": 0b100}, timeout=6).json()
+    assert r["success"], r
+    wait_pos(2, 0.0)
+    r = httpx.post(f"{base}/api/arm/hw_right/probe", timeout=8).json()
+    assert r["success"] and r["data"]["axes"]["Z"]["HOME_SPD"] == 1.0, r
 
 
 def recorder_checks(port: int, ds_root: Path) -> None:

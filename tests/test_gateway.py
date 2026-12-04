@@ -12,6 +12,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from micromani_hw.config import load  # noqa: E402
+from micromani_hw.runtime.manual import ManualCore, manual_config  # noqa: E402
 from micromani_hw.web.gateway import EventLog, clean, create_app, web_config  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,23 @@ class FakeBackend:
     def call_set_dataset(self, name, task, timeout_s):
         self.calls.append((f"set_dataset:{name}:{task}", timeout_s))
         return (True, f"数据集 {name} 就绪")
+
+    feedback = ([0.0] * 6, 0.05, 2)                      # 指令位置、年龄、安全状态（2 = ARMED）
+
+    def arm_feedback(self, hw):
+        return self.feedback
+
+    def call_move(self, hw, position, axis_mask, velocity, timeout_s):
+        self.calls.append((f"move:{hw}:{axis_mask}:{[round(v, 6) for v in position]}", timeout_s))
+        return self.reply
+
+    def call_home(self, hw, axis_mask, timeout_s):
+        self.calls.append((f"home:{hw}:{axis_mask}", timeout_s))
+        return self.reply
+
+    def call_probe(self, hw, timeout_s):
+        self.calls.append((f"probe:{hw}", timeout_s))
+        return self.reply
 
 
 @pytest.fixture
@@ -144,3 +162,50 @@ def test_force_tare_route(rig):
     assert backend.calls[-1] == ("/hw_left/force/tare", 8.0)
     assert client.post("/api/force/hw_left/zero_all").status_code == 404
     assert client.post("/api/force/hw_x/tare").status_code == 404
+
+
+def test_manual_routes():
+    cfg = load(ROOT / "config" / "sides.yaml")
+    manual = ManualCore(cfg.arms, manual_config(cfg))
+    backend, events = FakeBackend(), EventLog()
+    station = web_config(cfg, False, manual)
+    assert station["manual"]["max_step"][0] == 1.0
+    client = TestClient(create_app(backend, station, events, None, manual=manual))
+    r = client.post("/api/manual/hw_left/jog", json={"axis": 2, "delta": 0.01}).json()
+    assert r["success"] and r["target"] == 0.01
+    assert backend.calls[-1][0] == "move:hw_left:4:[0.0, 0.0, 0.01, 0.0, 0.0, 0.0]"
+    r = client.post("/api/manual/hw_left/jog", json={"axis": 2, "delta": 0.1}).json()   # 基准 = 上一目标
+    assert r["target"] == pytest.approx(0.11)
+    n = len(backend.calls)
+    r = client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": -1.0, "speed": 0}).json()
+    assert r["success"]
+    backend.feedback = ([-24.5, 0, 0, 0, 0, 0], 0.05, 2)
+    manual.forget()
+    r = client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": -1.0}).json()
+    assert not r["success"] and "软限位" in r["message"] and len(backend.calls) == n + 1     # 被拒：没调驱动
+    backend.feedback = ([0.0] * 6, 0.05, 3)
+    assert not client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": 0.01}).json()["success"]
+    assert client.post("/api/manual/hw_left/jog", json={"axis": 7, "delta": 0.01}).status_code == 422
+    assert client.post("/api/manual/hw_x/jog", json={"axis": 0, "delta": 0.01}).status_code == 404
+    backend.feedback = ([0.0] * 6, 0.05, 2)
+    backend.reply = (False, "控制器拒收")
+    manual.forget()
+    r = client.post("/api/manual/hw_left/jog", json={"axis": 1, "delta": 0.01}).json()
+    assert not r["success"] and r["message"] == "控制器拒收"
+    backend.reply = (True, "好")
+    r = client.post("/api/manual/hw_left/goto", json={"axis": 1, "target": 12.5, "speed": 2.0}).json()
+    assert r["success"] and backend.calls[-1][0] == "move:hw_left:2:[0.0, 12.5, 0.0, 0.0, 0.0, 0.0]"
+    r = client.post("/api/manual/hw_left/goto", json={"axis": 5, "target": 8.0}).json()
+    assert not r["success"] and "软限位" in r["message"]
+    backend.reply = (True, "回零已下发")
+    assert client.post("/api/manual/hw_right/home", json={"axes": 0b111}).json()["success"]
+    assert backend.calls[-1] == ("home:hw_right:7", 4.0)
+    assert any("回零" in e["text"] for e in events.items())
+    backend.reply = (True, '{"axes": {"X": {"HOME_SPD": 1.0}}, "inputs_raw": 0}')
+    r = client.post("/api/arm/hw_left/probe").json()
+    assert r["success"] and r["data"]["axes"]["X"]["HOME_SPD"] == 1.0
+
+
+def test_manual_routes_absent_without_core(rig):
+    client, _, _ = rig
+    assert client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": 0.01}).status_code == 404

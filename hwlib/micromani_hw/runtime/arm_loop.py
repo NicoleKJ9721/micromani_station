@@ -90,6 +90,7 @@ class ArmLoop:
         self._slow_stop_req = threading.Event()
         self._teleop_active = False
         self._estop_latched = False
+        self._manual_allowed = False
         self._gate_until = float("-inf")
         self._last_target_t = clock()
         self._holding = False
@@ -105,7 +106,7 @@ class ArmLoop:
         self._calls: list[tuple[Callable[[MC600Client], object], Future]] = []
         self.stats = {"targets_accepted": 0, "targets_stale": 0, "targets_superseded": 0, "axis_commands": 0,
                       "rejected_by_controller": 0, "estops": 0, "watchdog_trips": 0, "comm_errors": 0,
-                      "targets_while_latched": 0, "targets_dropped_after_stop": 0}
+                      "targets_while_latched": 0, "targets_dropped_after_stop": 0, "manual_moves": 0, "homes": 0}
 
     # ------------------------------------------------------------ 任意线程可调用
     def submit(self, target: Target) -> bool:
@@ -165,6 +166,82 @@ class ArmLoop:
             if active and not self._teleop_active:
                 self._last_target_t = self.clock()   # 刚进入遥操作时不立即触发看门狗
             self._teleop_active = active
+
+    # ------------------------------------------------------------ 手动操作（B-30）
+    def set_manual_allowed(self, allowed: bool) -> None:
+        """跟随 safety_supervisor：只有 ARMED 才允许手动点动 / 回零（遥操作、录制、急停锁存都不行）。"""
+        with self._lock:
+            self._manual_allowed = allowed
+
+    def _manual_block(self) -> str:
+        with self._lock:
+            if self._teleop_active:
+                return "遥操作 / 录制中，手动操作被拒"
+            if self._gate_closed(self.clock()):
+                return "急停锁存或刚急停，手动操作被拒"
+            if not self._manual_allowed:
+                return "只在 ARMED（备战）状态允许手动操作"
+        return ""
+
+    def manual_move(self, position: Sequence[float], axis_mask: int, velocity: Sequence[float]) -> Future:
+        """绝对移动指定物理轴（控制器单位）。调用前的状态检查在这里做一次，循环线程里执行前再查一次。"""
+        return self._manual_call(lambda c: self._do_manual_move(c, position, axis_mask, velocity))
+
+    def home(self, axis_mask: int) -> Future:
+        """控制器回零（0xA1），速度取控制器 HOME_SPD 参数（读不到或 ≤0 则拒绝）。"""
+        return self._manual_call(lambda c: self._do_home(c, axis_mask))
+
+    def _manual_call(self, fn: Callable[[MC600Client], object]) -> Future:
+        bad = self._manual_block()
+        if bad:
+            fut: Future = Future()
+            fut.set_exception(PermissionError(bad))
+            return fut
+
+        def guarded(c: MC600Client):
+            bad2 = self._manual_block()            # 排队期间状态可能变了
+            if bad2:
+                raise PermissionError(bad2)
+            return fn(c)
+        return self.call_in_loop(guarded)
+
+    def _do_manual_move(self, c: MC600Client, position, axis_mask: int, velocity) -> str:
+        done = []
+        for a in range(p.NUM_AXES):
+            if not axis_mask & (1 << a):
+                continue
+            v = float(velocity[a]) if velocity[a] > 0 else float(self.cfg.default_velocity[a])
+            resp = c.move_abs(a, float(position[a]), v, check=False)
+            self._last_sent[a] = None                # 手动移动后，下一个遥操作目标该轴必须重发
+            if not resp.ok:
+                self.stats["rejected_by_controller"] += 1
+                raise RuntimeError(f"{p.AXIS_NAMES[a]} 轴被控制器拒收（状态码 0x{resp.status:02X}）")
+            done.append(f"{p.AXIS_NAMES[a]}→{float(position[a]):.4f}")
+        self.stats["manual_moves"] += 1
+        return "，".join(done)
+
+    def _do_home(self, c: MC600Client, axis_mask: int) -> str:
+        speeds = {}
+        for a in range(p.NUM_AXES):
+            if axis_mask & (1 << a):
+                v = c.read_para(a, p.Para.HOME_SPD)
+                if not v > 0:
+                    raise RuntimeError(f"{p.AXIS_NAMES[a]} 轴 HOME_SPD 参数为 {v}，不回零")
+                speeds[a] = v
+        for a, v in speeds.items():
+            c.home(a, v)
+            self._last_sent[a] = None
+        self.stats["homes"] += 1
+        return "回零已下发：" + "，".join(f"{p.AXIS_NAMES[a]}（{v:g}/s）" for a, v in speeds.items())
+
+    def probe(self) -> Future:
+        """只读：全部轴参数 + 输入口原始值（同 tools/mc600_probe.py 的只读部分）。遥操作中拒绝（会占串口约百次事务）。"""
+        with self._lock:
+            if self._teleop_active:
+                fut: Future = Future()
+                fut.set_exception(PermissionError("遥操作 / 录制中不读参数（会拖慢控制循环）"))
+                return fut
+        return self.call_in_loop(_probe_params)
 
     # ------------------------------------------------------------ 串口线程
     def step(self) -> ArmSnapshot:
@@ -366,3 +443,23 @@ class ArmLoop:
             last_seq=self._accepted_seq,
             stats=dict(self.stats),
         )
+
+
+def _probe_params(c: MC600Client) -> dict:
+    axes = {}
+    for a, name in enumerate(p.AXIS_NAMES):
+        row = {}
+        for para in p.Para:
+            if para == p.Para.RESERVED:
+                continue
+            try:
+                row[para.name] = c.read_para_u32(a, para) if para == p.Para.SIGNAL_LEVEL else round(c.read_para(a, para), 6)
+            except Exception as exc:  # noqa: BLE001
+                row[para.name] = f"读取失败：{exc}"
+        axes[name] = row
+    out: dict = {"axes": axes}
+    try:
+        out["inputs_raw"] = c.read_inputs()
+    except Exception as exc:  # noqa: BLE001
+        out["inputs_raw"] = f"读取失败：{exc}"
+    return out

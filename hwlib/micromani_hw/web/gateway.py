@@ -7,13 +7,18 @@
   POST /api/safety/{name}              estop / ack / arm / disarm / start_teleop / stop_teleop / start_recording / stop_recording
   POST /api/gripper/{hw}/{name}        initialize / enable / disable / clear_error
   POST /api/arm/{hw}/{name}            stop
+  POST /api/arm/{hw}/probe             只读控制器参数（全部轴参数 + 输入口），返回 {success, message, data}
+  POST /api/manual/{hw}/jog            {axis, delta, speed}：语义轴点动（mm / deg），只在 ARMED；越软限位拒绝
+  POST /api/manual/{hw}/goto           {axis, target, speed}：语义轴绝对定位，只在 ARMED；越软限位拒绝
+  POST /api/manual/{hw}/home           {axes}：语义轴位掩码，控制器回零，只在 ARMED
   POST /api/force/{hw}/{name}          tare（六维力去皮，传感器须静止不受力）
   POST /api/recorder/dataset           {name, task}：打开 / 新建数据集，或只改任务（micromani_msgs/SetDataset）
   POST /api/recorder/{name}            save / discard（待处理片段）
   GET  /api/camera/{key}/mjpeg?w=960   相机预览（multipart MJPEG，≤ preview_fps，从共享内存帧环读，按需缩放）
   GET  /api/camera/{key}/snapshot.jpg  最新一帧 JPEG
   其余路径                              web/dist 静态页面
-只开放白名单内的 std_srvs/Trigger 服务；网关本身不直接发运动指令，所有安全约束仍由 safety_supervisor 与驱动执行。
+只开放白名单内的服务。遥操作运动不经过网关；手动点动 / 回零由网关做语义换算、单步与软限位检查后调驱动的
+/<hw>/arm/move|home，驱动再按安全状态（只在 ARMED、急停锁存拒绝）检查一次。
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from pydantic import BaseModel, Field
 
 from micromani_hw.camera.ring import RingReader, open_reader, ring_path
 from micromani_hw.config import CAMERA_KEYS, HW_SIDES, StationConfig
+from micromani_hw.runtime.manual import ManualCore
 
 SAFETY_ACTIONS = ("estop", "ack", "arm", "disarm", "start_teleop", "stop_teleop", "start_recording", "stop_recording")
 GRIPPER_ACTIONS = ("initialize", "enable", "disable", "clear_error")
@@ -45,6 +51,9 @@ SLOW_TIMEOUT_S = {"initialize": 12.0,           # 夹爪初始化最长约 8 s
                   "save": 300.0, "discard": 30.0}   # 保存 = 视频编码 + finalize，长片段可能几十秒
 DATASET_TIMEOUT_S = 180.0                       # 首次打开要拉起写入进程并导入 torch / lerobot
 ESTOP_TIMEOUT_S = 1.0
+MOVE_TIMEOUT_S = 3.0                            # 驱动服务内部等 2 s
+HOME_TIMEOUT_S = 4.0
+PROBE_TIMEOUT_S = 6.0
 
 ACTION_LABEL = {
     "estop": "急停", "ack": "复位急停", "arm": "使能", "disarm": "失能", "start_teleop": "开始遥操作",
@@ -61,6 +70,29 @@ class Backend(Protocol):
     def snapshot(self) -> dict[str, Any]: ...
     def call_trigger(self, service: str, timeout_s: float) -> tuple[bool, str]: ...
     def call_set_dataset(self, name: str, task: str, timeout_s: float) -> tuple[bool, str]: ...
+    def call_move(self, hw: str, position: list[float], axis_mask: int, velocity: list[float],
+                  timeout_s: float) -> tuple[bool, str]: ...
+    def call_home(self, hw: str, axis_mask: int, timeout_s: float) -> tuple[bool, str]: ...
+    def call_probe(self, hw: str, timeout_s: float) -> tuple[bool, str]: ...
+    def arm_feedback(self, hw: str) -> tuple[list[float] | None, float, int | None]:
+        """(指令位置·物理轴, 距最近一帧的秒数, 安全状态)。"""
+        ...
+
+
+class JogRequest(BaseModel):
+    axis: int = Field(ge=0, le=5)
+    delta: float
+    speed: float = 0.0
+
+
+class GotoRequest(BaseModel):
+    axis: int = Field(ge=0, le=5)
+    target: float
+    speed: float = 0.0
+
+
+class HomeRequest(BaseModel):
+    axes: int = Field(ge=1, le=63)
 
 
 class DatasetRequest(BaseModel):
@@ -97,7 +129,7 @@ def clean(x: Any) -> Any:
     return x
 
 
-def web_config(cfg: StationConfig, recording_available: bool = False) -> dict[str, Any]:
+def web_config(cfg: StationConfig, recording_available: bool = False, manual: ManualCore | None = None) -> dict[str, Any]:
     safety = cfg.nodes.get("safety_supervisor", {})
     fel = safety.get("following_error_limit")
     fwarn = [float(v) * 1000.0 for v in safety.get("force_warn_n", [2.0, 2.0, 3.0])]          # → mN
@@ -117,6 +149,9 @@ def web_config(cfg: StationConfig, recording_available: bool = False) -> dict[st
         "camera_info": {k: {"connected": c.connected, "device": c.device, "width": c.width, "height": c.height,
                             "fps": c.fps, "record": c.record} for k, c in cfg.cameras.items()},
         "recording_available": recording_available,
+        "manual": None if manual is None else {"max_step": list(manual.cfg.max_step),
+                                                "default_speed": list(manual.cfg.default_speed),
+                                                "max_speed": list(manual.cfg.max_speed)},
     }
 
 
@@ -167,9 +202,10 @@ class Previewer:
 
 def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
                static_dir: Path | None = None, push_hz: float = 10.0, previewer: Previewer | None = None,
-               preview_fps: float = 15.0) -> FastAPI:
+               preview_fps: float = 15.0, manual: ManualCore | None = None) -> FastAPI:
     app = FastAPI(title="micromani_station gateway", docs_url="/api/docs", openapi_url="/api/openapi.json")
     hw_sides = set(station.get("arms", {})) or set(HW_SIDES)
+    manual_lock = threading.Lock()
 
     def run(service: str, name: str, who: str) -> dict[str, Any]:
         timeout = ESTOP_TIMEOUT_S if name == "estop" else SLOW_TIMEOUT_S.get(name, DEFAULT_TIMEOUT_S)
@@ -198,6 +234,72 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         if hw not in hw_sides or name not in GRIPPER_ACTIONS:
             raise HTTPException(404, f"未知操作 {hw}/{name}")
         return run(f"/{hw}/gripper/{name}", name, f"{HW_LABEL.get(hw, hw)} ")
+
+    @app.post("/api/arm/{hw}/probe")
+    def arm_probe(hw: str) -> dict[str, Any]:
+        if hw not in hw_sides:
+            raise HTTPException(404, f"未知臂 {hw}")
+        ok, msg = backend.call_probe(hw, PROBE_TIMEOUT_S)
+        if not ok:
+            events.add("warn", f"{HW_LABEL.get(hw, hw)} 读取控制器参数失败：{msg}")
+            return {"success": False, "message": msg, "data": None}
+        try:
+            data = json.loads(msg)
+        except ValueError:
+            return {"success": False, "message": f"回包不是 JSON：{msg[:200]}", "data": None}
+        return {"success": True, "message": "已读取", "data": clean(data)}
+
+    def _manual(hw: str) -> ManualCore:
+        if manual is None:
+            raise HTTPException(404, "手动面板未启用")
+        if hw not in manual.arms:
+            raise HTTPException(404, f"未知臂 {hw}")
+        return manual
+
+    @app.post("/api/manual/{hw}/jog")
+    def manual_jog(hw: str, req: JogRequest) -> dict[str, Any]:
+        core = _manual(hw)
+        with manual_lock:                          # 同一时刻只规划一个点动（基准目标是共享状态）
+            pos, age, state = backend.arm_feedback(hw)
+            plan = core.plan_jog(hw, req.axis, req.delta, req.speed, -1 if state is None else state,
+                                 pos, age, time.monotonic())
+            if not plan.ok:
+                events.add("warn", f"{HW_LABEL.get(hw, hw)} 点动被拒：{plan.message}")
+                return {"success": False, "message": plan.message}
+            ok, msg = backend.call_move(hw, plan.position, plan.axis_mask, plan.velocity, MOVE_TIMEOUT_S)
+            if not ok:
+                core.forget(hw, req.axis)
+                events.add("warn", f"{HW_LABEL.get(hw, hw)} 点动失败：{msg}")
+                return {"success": False, "message": msg}
+        return {"success": True, "message": plan.message, "target": plan.semantic_target}
+
+    @app.post("/api/manual/{hw}/goto")
+    def manual_goto(hw: str, req: GotoRequest) -> dict[str, Any]:
+        core = _manual(hw)
+        with manual_lock:
+            pos, age, state = backend.arm_feedback(hw)
+            plan = core.plan_goto(hw, req.axis, req.target, req.speed, -1 if state is None else state,
+                                  pos, age, time.monotonic())
+            if plan.ok:
+                ok, msg = backend.call_move(hw, plan.position, plan.axis_mask, plan.velocity, MOVE_TIMEOUT_S)
+                if not ok:
+                    core.forget(hw, req.axis)
+            else:
+                ok, msg = False, plan.message
+        events.add("info" if ok else "warn", f"{HW_LABEL.get(hw, hw)} 绝对定位：{plan.message if ok else msg}")
+        return {"success": ok, "message": plan.message if ok else msg, "target": plan.semantic_target}
+
+    @app.post("/api/manual/{hw}/home")
+    def manual_home(hw: str, req: HomeRequest) -> dict[str, Any]:
+        core = _manual(hw)
+        with manual_lock:
+            _pos, _age, state = backend.arm_feedback(hw)
+            ok, msg, mask = core.plan_home(hw, req.axes, -1 if state is None else state)
+            if ok:
+                ok, msg2 = backend.call_home(hw, mask, HOME_TIMEOUT_S)
+                msg = f"{msg}（{msg2}）" if ok else msg2
+        events.add("info" if ok else "warn", f"{HW_LABEL.get(hw, hw)} 回零：{msg}")
+        return {"success": ok, "message": msg}
 
     @app.post("/api/arm/{hw}/{name}")
     def arm_action(hw: str, name: str) -> dict[str, Any]:

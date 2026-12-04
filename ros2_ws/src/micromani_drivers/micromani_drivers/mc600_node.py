@@ -8,12 +8,16 @@
   服务  /<side>/arm/estop            std_srvs/Trigger（不排队，下一次串口事务前抢占）
   服务  /<side>/arm/stop             std_srvs/Trigger（6 轴缓停）
   服务  /<side>/arm/set_closed_loop  std_srvs/SetBool（6 轴闭环补偿开关，走 0xFB）
+  服务  /<side>/arm/move             micromani_msgs/MoveAxes（手动绝对移动，物理轴；只在 ARMED）
+  服务  /<side>/arm/home             micromani_msgs/Home（控制器回零 0xA1，HOME_SPD 参数速度；只在 ARMED）
+  服务  /<side>/arm/probe            std_srvs/Trigger（只读：全部轴参数 + 输入口，message 为 JSON；遥操作中拒绝）
 
 所有串口访问都在 ArmLoop 的循环线程里；回调只放请求、等结果。
 执行器为多线程：会阻塞等待的服务（set_closed_loop）放在单独回调组，不会拖住急停 / 安全状态回调（Round 5 评审）。
 """
 from __future__ import annotations
 
+import json
 import signal
 import threading
 
@@ -29,6 +33,7 @@ from micromani_hw.mc600 import protocol as p
 from micromani_hw.runtime import ArmLoop, ArmLoopConfig, ArmSnapshot, Target
 from micromani_hw.transport import SerialTransport
 from micromani_msgs.msg import ArmState, ArmTarget, SafetyStatus
+from micromani_msgs.srv import Home, MoveAxes
 
 TELEOP_STATES = (SafetyStatus.TELEOP, SafetyStatus.RECORDING)
 
@@ -82,8 +87,11 @@ class MC600Node(Node):
         self.create_subscription(SafetyStatus, "/safety/status", self._on_safety, 10)
         self.create_service(Trigger, f"{ns}/estop", self._srv_estop)
         self.create_service(Trigger, f"{ns}/stop", self._srv_stop)
-        self.create_service(SetBool, f"{ns}/set_closed_loop", self._srv_closed_loop,
-                            callback_group=MutuallyExclusiveCallbackGroup())   # 阻塞服务单独成组
+        slow = MutuallyExclusiveCallbackGroup()                                 # 阻塞服务单独成组
+        self.create_service(SetBool, f"{ns}/set_closed_loop", self._srv_closed_loop, callback_group=slow)
+        self.create_service(MoveAxes, f"{ns}/move", self._srv_move, callback_group=slow)
+        self.create_service(Home, f"{ns}/home", self._srv_home, callback_group=slow)
+        self.create_service(Trigger, f"{ns}/probe", self._srv_probe, callback_group=slow)
 
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.loop.run, args=(1.0 / self.rate_hz, self._stop, self._publish),
@@ -116,6 +124,7 @@ class MC600Node(Node):
     def _on_safety(self, msg: SafetyStatus) -> None:
         self.loop.set_teleop_active(msg.state in TELEOP_STATES)
         self.loop.set_estop_latched(msg.state == SafetyStatus.ESTOP_LATCHED)
+        self.loop.set_manual_allowed(msg.state == SafetyStatus.ARMED)
 
     def _srv_estop(self, _req, resp):
         self.loop.request_estop()
@@ -135,6 +144,23 @@ class MC600Node(Node):
         except Exception as exc:  # noqa: BLE001
             resp.success, resp.message = False, str(exc)
         return resp
+
+    @staticmethod
+    def _wait(fut, resp, timeout_s: float, fmt=str):
+        try:
+            resp.success, resp.message = True, fmt(fut.result(timeout=timeout_s))
+        except Exception as exc:  # noqa: BLE001
+            resp.success, resp.message = False, str(exc) or type(exc).__name__
+        return resp
+
+    def _srv_move(self, req, resp):
+        return self._wait(self.loop.manual_move(list(req.position), int(req.axis_mask), list(req.velocity)), resp, 2.0)
+
+    def _srv_home(self, req, resp):
+        return self._wait(self.loop.home(int(req.axis_mask)), resp, 3.0)
+
+    def _srv_probe(self, _req, resp):
+        return self._wait(self.loop.probe(), resp, 5.0, lambda d: json.dumps(d, ensure_ascii=False))
 
     # ------------------------------------------------------------ 发布（循环线程调用）
     def _publish(self, s: ArmSnapshot) -> None:

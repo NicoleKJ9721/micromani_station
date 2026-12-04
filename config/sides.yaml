@@ -53,6 +53,10 @@ nodes:
   pico_bridge:
     rate_hz: 120.0
     sdk_module: xrobotoolkit_sdk          # 无头显演示：micromani_hw.xr_sim
+  manual:                                 # 网页“手动”面板（B-30）：语义轴 X Y Z（mm）Roll Pitch Yaw（deg）
+    max_step: [1.0, 1.0, 1.0, 10.0, 10.0, 1.0]        # 单次点动上限（绝对定位不受此限，只受软限位）
+    default_speed: [0.5, 0.5, 0.5, 2.0, 2.0, 1.0]     # 点动默认速度（/s）
+    max_speed: [5.0, 5.0, 5.0, 10.0, 10.0, 5.0]
   web_gateway:
     push_hz: 20.0                         # 网页状态推送频率（曲线分辨率）
   recorder:
