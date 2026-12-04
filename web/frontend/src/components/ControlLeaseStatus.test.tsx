@@ -15,8 +15,8 @@ it('真实模式租约未确认时明确提示，Safety 不显示绿色正常数
   })
   render(<><ControlLeaseStatus /><StatusBar /></>)
   expect(screen.getByRole('status', { name: '控制安全租约' })).toHaveTextContent('等待执行侧安全租约确认')
-  expect(screen.getByText('Safety 不可用')).toBeInTheDocument()
-  expect(screen.queryByText('Safety 0.00')).not.toBeInTheDocument()
+  expect(screen.getByText('安全 不可用')).toBeInTheDocument()
+  expect(screen.queryByText('安全 就绪')).not.toBeInTheDocument()
 })
 
 it('租约确认后仍要求显式解除硬件锁定，不自动 ACK', () => {

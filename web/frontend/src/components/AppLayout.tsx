@@ -33,6 +33,7 @@ import { OriginContinuityDialog } from './OriginContinuityDialog'
 import { controlLeaseBlockReason } from '../stores/controlLease'
 import { UiButton, UiSegmented, UiSpace, UiTag, UiText } from './ui'
 import { routeUnavailable } from '../platformFeatures'
+import { safetyPill } from '../nativeStatus'
 
 const navItems = [
   { to: '/', label: '主页', icon: Home },
@@ -70,17 +71,15 @@ function TopStatus({ clock }: { clock: string }) {
     && Date.now() - state.telemetryLink.lastFrameReceivedAt <= telemetryStaleAfterMs)
   const phase = useTelemetryStore((state) => state.recordSession.phase)
   const recorderFps = useTelemetryStore((state) => state.recordSession.recorderFps)
-  const safetyLocked = emergencyRequested || safetyLatched
   const safetyAvailable = dangerIndex !== null && !leaseBlocked
+  const native = useTelemetryStore((state) => (telemetryLive ? state.native : null))
+  const safety = safetyPill({ latched: safetyLatched, requested: emergencyRequested, available: safetyAvailable, snap: native })
 
   return (
     <UiSpace className="top-status" size={8}>
-      <MetricPill state={!telemetryLive ? 'pending' : halOk ? 'ok' : 'error'} label={telemetryLive ? 'HAL' : 'HAL 未知'} />
+      <MetricPill state={!telemetryLive ? 'pending' : halOk ? 'ok' : 'error'} label={telemetryLive ? 'ROS 2' : 'ROS 2 未知'} />
       <MetricPill state={telemetryLive ? 'ok' : 'error'} label={`WS ${telemetryLive ? `${wsHz}Hz` : '不可用'}`} />
-      <MetricPill
-        state={safetyLocked ? 'error' : !safetyAvailable ? 'pending' : dangerIndex >= 1 ? 'error' : dangerIndex > 0.7 ? 'warn' : 'ok'}
-        label={`Safety ${safetyLocked ? 'LOCK' : safetyAvailable ? dangerIndex.toFixed(2) : '不可用'}`}
-      />
+      <MetricPill state={safety.state} label={safety.label} />
       {phase === 'recording' && (
         <UiTag tone="error" style={{ animation: 'blink 1s step-end infinite' }}>
           ● REC
@@ -89,7 +88,6 @@ function TopStatus({ clock }: { clock: string }) {
       {phase === 'saving' && <UiTag tone="processing">保存中</UiTag>}
       {phase === 'resetting' && <UiTag tone="muted">复位中</UiTag>}
       {phase !== 'idle' && <UiTag>{recorderFps.toFixed(1)} Hz</UiTag>}
-      <UiTag tone={telemetryLive ? 'processing' : 'default'}>Backend {telemetryLive && Number.isFinite(wsHz) ? `${wsHz}Hz` : '频率未知'}</UiTag>
       <UiText>{clock}</UiText>
     </UiSpace>
   )

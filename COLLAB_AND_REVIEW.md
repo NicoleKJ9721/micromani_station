@@ -1254,3 +1254,11 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - **过渡**：未迁移的旧形状请求（设置、录制会话、手动等）仍走 18082 兼容层；兼容层加 CORS（页面现在由 8080 提供）。`tools/open_ui.sh` 默认打开 8080。
 - **模型 / 微调 / 自动**：`platformFeatures.ts` 列出新后端暂无的页面；导航项置灰、不可点（`aria-disabled`），顶部 Auto 分段禁用，直接输入地址回主页。
 - **测试**：前端 vitest 536 项全过（更新：导航三项置灰、Auto 分段禁用、ws 地址跟随原生网关、删“未确认租约拒绝使能”用例、fetch 桩补 `/api/config`）；后端 `test_compat` 加 CORS 用例。全部 pytest 266 passed。
+
+### [2026-12-04] `[Opus 5.5]` Round 25：B-35 五-E 第 2 步——总览页按新硬件重做
+
+- 新文件 `web/frontend/src/nativeStatus.ts`：直接从原生快照算各设备状态（沿用旧界面 ok / warn / error / pending 配色）——安全状态（就绪 / 已使能 / 遥操作中 / 录制中 / 急停锁存 + 告警列表）、驱动在线数、PICO 4（连接、电量、两手柄追踪、档位）、相机、MC600（端口、故障码、轮询频率）、跟随误差（平移最大 µm，对照 following_error_limit）、PGEA（开口 · 温度、未初始化 / 断使能 / 降力 / 过热保护）、HKVL（端口、采样率、未去皮）、PICO 手柄（追踪 / 跟随中 / 不跟随原因）。
+- 总览页：全局卡片换成“ROS 2 驱动节点 / PICO 4 遥操作 / 显微相机 / 安全状态”；双臂面板的“运动控制卡 Card x / 物理轴号 / 主手”换成“MC600 端口 / 跟随误差 / 夹爪 / PICO 手柄”；不再依赖旧平台硬件探测（diagnostics）。
+- 顶栏 / 底栏：HAL → ROS 2；“Safety 0.00” → “安全 <原生状态>”（锁存、本地急停请求优先，离线不冒充正常）；底栏 PICO 显示头显连接（去掉旧 ADB 地址）；去掉重复的 Backend Hz。
+- 原生 `/api/config` 的 arms 增加 `mc600_port / pgea_port / pgea_slave / hkvl_port`（总览显示）。
+- 测试：vitest 537 全过（总览 PICO / 夹爪芯片、底栏 PICO、顶 / 底栏安全胶囊新文案与新增“告警 → 注意色”用例）；pytest 266 passed（test_gateway 校验端口字段）。

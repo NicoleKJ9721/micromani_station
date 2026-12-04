@@ -10,13 +10,12 @@ import { telemetryStaleAfterMs } from '../hardwareStatus'
 import { MetricPill } from './MetricPill'
 import { UiTag, UiText } from './ui'
 import { controlLeaseBlockReason } from '../stores/controlLease'
+import { picoStatus, safetyPill } from '../nativeStatus'
 /** 渲染当前界面单元，并连接所需数据。 */
 export function StatusBar() {
   const halOk = useTelemetryStore((state) => state.frame.halOk)
   const wsHz = useTelemetryStore((state) => state.frame.resource.wsHz)
   const cameras = useTelemetryStore((state) => state.frame.cameras)
-  const picoVision = useTelemetryStore((state) => state.config.picoVision)
-  const picoConnection = useTelemetryStore((state) => state.picoConnection)
   const dangerIndex = useTelemetryStore(reportedForceDanger)
   const safetyLatched = useTelemetryStore((state) => Boolean(state.frame.forceStatus?.safety?.latched))
   const emergencyRequested = useTelemetryStore((state) => state.controlSafety.emergencyRequested)
@@ -30,9 +29,10 @@ export function StatusBar() {
   const phase = useTelemetryStore((state) => state.recordSession.phase)
   const recorderFps = useTelemetryStore((state) => state.recordSession.recorderFps)
   const recorderLateFrames = useTelemetryStore((state) => state.recordSession.recorderLateFrames)
-  const safetyLocked = emergencyRequested || safetyLatched
+  const native = useTelemetryStore((state) => (telemetryLive ? state.native : null))
+  const pico = picoStatus(native)
   const safetyAvailable = dangerIndex !== null && !leaseBlocked
-  const dangerState = safetyLocked ? 'error' : !safetyAvailable ? 'pending' : dangerIndex >= 1 ? 'error' : dangerIndex > 0.7 ? 'warn' : 'ok'
+  const safety = safetyPill({ latched: safetyLatched, requested: emergencyRequested, available: safetyAvailable, snap: native })
   const recordingFpsState = recorderFps >= 28 ? 'ok' : recorderFps >= 20 ? 'warn' : 'error'
   const cameraTotal = cameras.length || 3
   const cameraOk = cameras.filter((camera) => camera.health === 'ok').length
@@ -43,28 +43,14 @@ export function StatusBar() {
       : cameraOk > 0
         ? 'warn'
         : 'pending'
-  const picoStateText =
-    picoConnection.state === 'ok'
-      ? '在线'
-      : picoConnection.state === 'warn'
-        ? '离线'
-        : picoConnection.state === 'error'
-          ? '错误'
-          : picoConnection.state === 'checking'
-            ? '检查中'
-            : '待检查'
 
   return (
     <footer className="status-bar">
-      <MetricPill state={!telemetryLive ? 'pending' : halOk ? 'ok' : 'error'} label={telemetryLive ? 'HAL' : 'HAL 未知'} />
+      <MetricPill state={!telemetryLive ? 'pending' : halOk ? 'ok' : 'error'} label={telemetryLive ? 'ROS 2' : 'ROS 2 未知'} />
       <MetricPill state={telemetryLive ? 'ok' : 'error'} label={`WS ${telemetryLive ? `${wsHz}Hz` : '不可用'}`} />
       <MetricPill state={cameraState} label={`CAM ${cameraOk}/${cameraTotal}`} />
-      <MetricPill
-        state={picoConnection.state}
-        label={`PICO ${picoStateText} ${picoVision.ip}`}
-        tip={`${picoVision.ip}:${picoVision.adbPort} · ${picoConnection.message}`}
-      />
-      <MetricPill state={dangerState} label={`Safety ${safetyLocked ? 'LOCK' : safetyAvailable ? dangerIndex.toFixed(2) : '不可用'}`} />
+      <MetricPill state={pico.state} label={`PICO 4 ${pico.state === 'pending' ? '未连接' : '已连接'}`} tip={pico.detail} />
+      <MetricPill state={safety.state} label={safety.label} />
       {phase === 'recording' && (
         <UiTag tone="error" style={{ animation: 'blink 1s step-end infinite' }}>
           ● REC
@@ -77,7 +63,7 @@ export function StatusBar() {
       )}
       {recorderLateFrames > 0 && <UiTag tone="warning">迟帧 {recorderLateFrames}</UiTag>}
       <UiText secondary>
-        Episode #{episodeCount} · Frame {frameCount} · UI {uiFps.toFixed(1)} FPS · Backend M0
+        Episode #{episodeCount} · Frame {frameCount} · UI {uiFps.toFixed(1)} FPS · micromani_station
       </UiText>
     </footer>
   )

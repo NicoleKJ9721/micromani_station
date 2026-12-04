@@ -28,6 +28,10 @@ export interface NativeArmConfig {
   soft_min: number[]
   soft_max: number[]
   has_gripper: boolean
+  mc600_port?: string
+  pgea_port?: string | null
+  pgea_slave?: number | null
+  hkvl_port?: string | null
 }
 export interface NativeConfig {
   contract: string

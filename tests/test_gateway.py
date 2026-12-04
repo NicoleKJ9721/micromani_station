@@ -95,6 +95,8 @@ def test_web_config_from_sides_yaml():
     assert w["recording_available"] is False
     assert w["force_warn"] == pytest.approx([2000, 2000, 3000, 20, 20, 20])         # 旧平台 fxyWarnN / fzWarnN / momentWarnNm
     assert w["cameras"][0] == "microscope"
+    arm = w["arms"]["hw_left"]
+    assert arm["mc600_port"] and arm["pgea_port"] and arm["hkvl_port"] and arm["pgea_slave"] >= 1   # 总览页显示端口
 
 
 def test_clean_makes_strict_json():

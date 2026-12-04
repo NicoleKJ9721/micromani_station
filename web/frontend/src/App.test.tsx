@@ -138,7 +138,8 @@ describe('AppStation M0 frontend', () => {
     expect(screen.getByText('全局硬件状态')).toBeInTheDocument()
     expect(screen.getByText('左机械臂')).toBeInTheDocument()
     expect(screen.getByText('右机械臂')).toBeInTheDocument()
-    expect(screen.getByText('Backend 30Hz')).toBeInTheDocument()
+    expect(screen.getAllByText('WS 30Hz').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ROS 2').length).toBeGreaterThan(0)            // B-35：HAL → ROS 2
   })
 
   it('labels dashboard arm panels by their wrist camera side', async () => {
@@ -1160,29 +1161,35 @@ describe('AppStation M0 frontend', () => {
     expect(teleopCard).not.toHaveTextContent('4.00, 5.00, 6.00°')
   })
 
-  it('marks dashboard Omega hand status from per-hand telemetry reads', async () => {
+  it('marks dashboard PICO hand status from the native snapshot (B-35)', async () => {
+    const t = Date.now() / 1000
     useTelemetryStore.setState((state) => ({
-      diagnostics: state.diagnostics.map((item) => (item.key === 'omega7' ? { ...item, status: 'ok' } : item)),
-      config: {
-        ...state.config,
-        teleop: { ...state.config.teleop, leftConnected: true, rightConnected: true },
-      },
-      frame: {
-        ...state.frame,
-        teleopHands: state.frame.teleopHands.map((hand) =>
-          hand.side === 'right'
-            ? { ...hand, connected: true, lastReadOk: false, message: 'SDK read timeout' }
-            : { ...hand, connected: true, lastReadOk: true },
-        ),
+      telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
+      frame: { ...state.frame, wsOk: true },
+      native: {
+        t,
+        safety: { state: 2, active_faults: [], last_estop_source: '', age_s: 0.01 },
+        xr: { connected: true, battery_percent: 80, left: { tracked: true }, right: { tracked: false }, age_s: 0.01 },
+        teleop: { gear: 1, clutch_engaged: [false, false], blocker: ['', ''], age_s: 0.01 },
+        grippers: { hw_left: { online: true, initialized: true, enabled: true, opening_mm: 6.5, temperature_c: 32,
+          thermal_state: 0, force_percent: 20, age_s: 0.01 } },
       },
     }))
 
     await renderApp()
 
+    // 硬件左臂 = 操作者右手：右手柄未追踪 → 注意
     const leftPanel = screen.getByText('左机械臂').closest('section')
     const teleopChip = leftPanel?.querySelector<HTMLElement>('.device-chip-row button:last-child')
     expect(teleopChip).toHaveClass('device-chip-warn')
-    expect(teleopChip).toHaveTextContent('读数待恢复')
+    expect(teleopChip).toHaveTextContent('未追踪')
+    const gripperChip = Array.from(leftPanel?.querySelectorAll<HTMLElement>('.device-chip-row button') ?? [])
+      .find((chip) => chip.textContent?.includes('夹爪'))
+    expect(gripperChip).toHaveClass('device-chip-ok')
+    expect(gripperChip).toHaveTextContent('6.5mm · 32℃')
+    expect(screen.getByText('PICO 4 遥操作')).toBeInTheDocument()
+    expect(screen.queryByText('HalServer.exe')).toBeNull()
+    expect(screen.queryByText(/Omega\.7/)).toBeNull()
   })
 
   it('demotes gripper enable controls when HAL-native teleop owns the gripper', async () => {
@@ -1982,22 +1989,20 @@ describe('AppStation M0 frontend', () => {
     expect(defaultConfig.cameras.wristRight).toBe('index -1')
   })
 
-  it('syncs PICO connection results into the global status bar', async () => {
-    window.history.pushState({}, '', '/settings#teleop')
-    vi.spyOn(api, 'checkPicoStatus').mockResolvedValue({ ok: true, data: { ok: false, message: 'device offline' } })
-
+  it('global status bar shows PICO 4 from the native snapshot (B-35)', async () => {
     await renderApp()
-
     const statusBar = document.querySelector<HTMLElement>('.status-bar')
     expect(statusBar).toBeTruthy()
-    await waitFor(() => expect(statusBar).toHaveTextContent('CAM 3/3'))
-    expect(statusBar).toHaveTextContent('PICO 待检查')
-
-    fireEvent.click((await screen.findByText('检查状态')).closest('button')!)
-
-    await waitFor(() => expect(statusBar).toHaveTextContent('PICO 错误'))
-    expect(useTelemetryStore.getState().picoConnection.message).toBe('device offline')
-    expect(statusBar).toHaveTextContent('10.90.129.166')
+    await waitFor(() => expect(statusBar).toHaveTextContent('PICO 4 未连接'))
+    expect(statusBar).not.toHaveTextContent('10.90.129.166')                 // 不再显示旧平台的 ADB 地址
+    act(() => {
+      useTelemetryStore.setState((state) => ({
+        telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
+        frame: { ...state.frame, wsOk: true },
+        native: { xr: { connected: true, battery_percent: -1, left: { tracked: true }, right: { tracked: true }, age_s: 0.01 } },
+      }))
+    })
+    await waitFor(() => expect(statusBar).toHaveTextContent('PICO 4 已连接'))
   })
 
   it('renders hardware-specific settings from the reference manual', async () => {

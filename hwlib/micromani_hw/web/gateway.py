@@ -252,7 +252,10 @@ def web_config(cfg: StationConfig, recording_available: bool = False, manual: Ma
         "axis_names": AXIS_NAMES,
         "axis_units": AXIS_UNITS,
         "arms": {hw: {"axis_map": a.axis_map, "axis_sign": a.axis_sign, "enabled_axes": a.enabled_axes,
-                      "soft_min": a.soft_min, "soft_max": a.soft_max, "has_gripper": a.pgea is not None}
+                      "soft_min": a.soft_min, "soft_max": a.soft_max, "has_gripper": a.pgea is not None,
+                      # 设备端口（总览页显示用；B-35 五-E）
+                      "mc600_port": a.mc600.port, "pgea_port": a.pgea.port if a.pgea else None,
+                      "pgea_slave": a.pgea.slave if a.pgea else None, "hkvl_port": a.hkvl.port if a.hkvl else None}
                  for hw, a in cfg.arms.items()},
         "gripper_max_mm": 10.0,
         "following_error_limit": list(fel) if fel else None,
