@@ -1,5 +1,5 @@
 import type { Participation } from '../types'
-import { nativeBase, nativeWsUrl } from './nativeWire'
+import { nativeBase, nativePost, nativeWsUrl } from './nativeWire'
 /*
  * 阅读导航 02｜前端契约与状态
  * 职责：封装后端 HTTP 请求、错误信息、相机 URL 与页面生命周期命令。
@@ -29,9 +29,8 @@ import type {
   RecordTrainingQuality,
 } from '../types'
 
-/** 过渡期：还没迁到原生接口的旧形状请求走 18082 兼容层（B-35 五-E；迁完即删）。 */
-export const apiBase = import.meta.env.VITE_API_BASE
-  || `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_BACKEND_PORT || '18082'}`
+/** B-35 第 5 步：18082 兼容层已删除，所有接口都在原生网关（8080）。旧接口函数里还没迁的路径会得到 404。 */
+export const apiBase = import.meta.env.VITE_API_BASE || nativeBase
 /** 遥测走原生 /ws（8080），由 stores/telemetry 用 api/nativeWire 翻译。 */
 export const wsUrl = import.meta.env.VITE_WS_URL || nativeWsUrl
 export const mockMode = import.meta.env.MODE === 'test'
@@ -263,9 +262,8 @@ function isMotionOriginCaptureDrift(value: unknown): value is MotionOriginCaptur
 /** Load persisted runtime settings; mock mode returns an isolated copy. */
 export async function fetchConfig(): Promise<AppConfig> {
   if (mockMode) return structuredClone(defaultConfig)
-  const response = await fetch(`${apiBase}/api/settings`)
-  if (!response.ok) throw new Error(`settings fetch failed: ${response.status}`)
-  return response.json() as Promise<AppConfig>
+  // 新平台的 /api/settings 是参数表（groups / items），不是旧 AppConfig；不能拿来覆盖 store.config。
+  throw new Error('新平台没有旧 AppConfig 接口（参数见设置页在线参数卡）')
 }
 
 export interface HardwareProbeStatus {
@@ -305,9 +303,7 @@ export interface HardwareProbeStatus {
 /** Probe hardware status without changing device state. */
 export async function fetchHardwareStatus(): Promise<HardwareProbeStatus> {
   if (mockMode) return {}
-  const response = await fetch(`${apiBase}/api/hardware/status`)
-  if (!response.ok) throw new Error(`hardware status fetch failed: ${response.status}`)
-  return response.json() as Promise<HardwareProbeStatus>
+  throw new Error('新平台没有旧硬件探测接口（节点状态见设置 → 系统连接）')
 }
 
 export class CommandTimeoutError extends Error {}
@@ -899,9 +895,17 @@ export const zeroTeleopForceFeedback = (side: ManualControlSide) =>
 
 // 说明当前代码块的功能用途。
 /** 发送或封装对应的后端命令。 */
-export const emergencyStop = () => postCommand('/motion/emergency_stop')
+export const emergencyStop = () => nativeCommand('/api/safety/estop')
 /** 应用对应配置或状态。 */
-export const acknowledgeSafety = () => postCommand('/motion/safety/acknowledge')
+export const acknowledgeSafety = () => nativeCommand('/api/safety/ack')
+
+/** 原生接口命令：{success:false} 或网关不可达都抛错（store 的急停 / 复位逻辑靠异常判断失败）。急停不受前端门控拦截。 */
+async function nativeCommand(path: string, body?: unknown) {
+  if (mockMode) return { ok: true, path, body, ts: Date.now() }
+  const r = await nativePost(path, body)
+  if (!r.success) throw new Error(r.message || '后端拒绝请求')
+  return r
+}
 /** 发送或封装对应的后端命令。 */
 export const homeAll = () => postCommand('/motion/home_all')
 /** 从后端读取对应数据。 */

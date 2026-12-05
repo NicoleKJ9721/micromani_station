@@ -80,7 +80,7 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
     const unsubscribe = store.subscribe(() => { throw new Error('显示订阅失败') })
     expect(() => store.getState().triggerEmergencyStop()).toThrow('显示订阅失败')
     unsubscribe()
-    expect(requests[0].path).toBe('/api/motion/emergency_stop')
+    expect(requests[0].path).toBe('/api/safety/estop')
     expect(store.getState().controlSafety.emergencyRequested).toBe(true)
     await respond(0)
   })
@@ -102,7 +102,7 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
     store.getState().issueManualGripperMove('left', 'stop')
     store.getState().triggerEmergencyStop()
     expect(requests.map((request) => request.path)).toEqual([
-      '/api/motion/emergency_stop', '/api/motion/left/disable_all', '/api/gripper/left/command', '/api/motion/emergency_stop',
+      '/api/safety/estop', '/api/motion/left/disable_all', '/api/gripper/left/command', '/api/safety/estop',
     ])
     await Promise.all([respond(1), respond(2), respond(3)])
   })
@@ -115,7 +115,7 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
 
   it('HTTP 200 的业务拒绝不会被当作急停成功', async () => {
     store.getState().triggerEmergencyStop()
-    await respond(0, { ok: false, message: 'HAL 未接受' })
+    await respond(0, { success: false, message: 'HAL 未接受' })
     expect(store.getState().controlSafety.emergencyError).toContain('HAL 未接受')
   })
 
@@ -143,7 +143,7 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
     store.getState().triggerEmergencyStop()
     await respond(0)
     store.getState().acknowledgeSafety()
-    expect(requests[1].path).toBe('/api/motion/safety/acknowledge')
+    expect(requests[1].path).toBe('/api/safety/ack')
     store.getState().triggerEmergencyStop()
     await respond(1)
     expect(store.getState().controlSafety).toMatchObject({ emergencyRequested: true, acknowledging: false, acknowledgeAfterFrame: null })
@@ -160,7 +160,7 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
     socket.emit(liveFrame({ motionAxisEnabled: { left: [false, false, false, false, false, false], right: [false, false, null, null, null, null] } }))
     expect(store.getState().controlSafety.emergencyRequested).toBe(false)
     expect(store.getState().frame.motionAxisEnabled.right[2]).toBeNull()
-    expect(requests.map((request) => request.path)).toEqual(['/api/motion/safety/acknowledge'])
+    expect(requests.map((request) => request.path)).toEqual(['/api/safety/ack'])
   })
 
   it('后台页面的力锁存不等待普通遥测节流', async () => {

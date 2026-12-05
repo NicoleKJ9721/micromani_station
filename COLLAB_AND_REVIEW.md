@@ -1334,3 +1334,17 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - 下线：EpisodeControlPanel、PreCheckModal（Omega.7 预检）、QualityReportModal（旧质检弹窗；新平台质检结论写在保存消息与数据集页）、KalmanFilterCard、HardwareStatusCard，连同用例。
 - 模拟站端到端：设数据集 → 使能 → 开始遥操作 → 开始录制（29.8 fps）→ 停止（PENDING）→ 保存 episode_000000（144 帧）→ 数据集页 8080 读到该条，三路视频、轨迹、力曲线都能看。
 - vitest 433 passed（新增 `RecordPage.native.test.tsx` 4 个），lint 通过。
+
+### [2026-12-05] `[Opus 5.5]` Round 33：B-35 五-E 第 5 步——删除 18082 兼容层，前端全部直连 8080
+
+- **更正 Round 31**：兼容层其实有 `/api/datasets*` 直通（`api_route`，当时按 `@app.get/post` 搜漏了），数据集页之前是能读到数据的；4a 的改动只是去掉这层依赖。录制会话接口（/record/session/* 等）确实走兼容层的 501 兜底，Round 32 的结论不变。
+- **后端**：删 `web/compat.py`、`web/compat_defaults.py`、`tests/test_compat.py`；`web_gateway_node` 去掉 `compat_port` 参数和第二个 uvicorn 服务；`test_ros_launch` 的 18082 段换成原生 `/api/settings`、`/api/datasets` 检查；`tools/open_ui.sh`、`web/frontend/.old_platform` 改说明。18082 已不再监听。
+- **前端仍走旧形状接口的地方全部改掉**：
+  - 全局急停 / 确认安全态：`/api/motion/emergency_stop`、`/api/motion/safety/acknowledge` → 原生 `/api/safety/estop`、`/api/safety/ack`（`{success:false}` 或网关不可达都按失败处理，store 的急停门闩逻辑不变）。
+  - 相机预览（总览、录制页、数据集页实时预览）：`/api/cameras/{key}/stream` → 原生 `/api/camera/{key}/mjpeg?w=960`。
+  - 启动时不再拉旧 `/api/settings`（AppConfig）、参数快照、`/api/hardware/status`；`fetchConfig` / `fetchHardwareStatus` 改为直接报错，避免把原生参数表当 AppConfig 覆盖 store。页面关闭时的 `runtime/release_handles` 去掉。
+  - `apiBase` 默认指向 8080。
+- **删死代码**：从 main.tsx 做 import 可达性分析，删掉不可达的 29 个模块（旧设置卡 HalCard / StorageCard / MotionCards / ManualControlPanel / ForceSensorCard / GripperForceCard / SafetyCard / PicoVisionCard / MicroscopeCameraCard / CameraCard / TeleopHandCard / GripperCards、WristCameraIdentification、ForceStartupSelfCheck、旧总览面板 dashboard/*、ActionCompareModal 等）及其用例。store 里旧录制会话 / 主手 / 夹爪动作已无页面调用，留待以后瘦身。
+- **旧硬件文字**：录制页相机标签改读 `/api/config` 的 camera_info（分辨率 · 帧率 · 是否录制，未接入的相机显示“未接入”），不再写死“4K · 60 fps”“IMX335”；数据集页相机型号改为 UVC / TD-D 4K；总览页臂卡的芯片列宽调整，夹爪“开口 · 温度”不再被截断。
+- vitest 359 passed，lint 通过；pytest 261 passed（少的是 test_compat）。
+- 至此 B-35 五-E 第 1–5 步完成。

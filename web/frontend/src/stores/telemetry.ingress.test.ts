@@ -91,17 +91,6 @@ describe('共享遥测入口的故障隔离', () => {
     expect(store.getState().logs.at(-1)?.msg).toBe('正常消息')
   })
 
-  it('连接停止后的旧配置响应不覆盖状态，也不续发 PICO 配置请求', async () => {
-    store.getState().startBackend()
-    const request = requests.find(item => item.path === '/api/settings')!
-    store.getState().stopBackend()
-    const current = store.getState().config
-    request.resolve(new Response(JSON.stringify({ ...defaultConfig, storage: { ...defaultConfig.storage, dataset: '旧连接配置' } })))
-    await settle()
-    expect(store.getState().config).toBe(current)
-    expect(requests.some(item => item.path === '/api/pico/network/auto-configure')).toBe(false)
-  })
-
   it.each(['disconnect', 'edit'] as const)('PICO 检测迟到响应不会覆盖更新后的配置：%s', async (interruption) => {
     const original = store.getState().config
     const pending = store.getState().autoConfigurePicoNetwork()

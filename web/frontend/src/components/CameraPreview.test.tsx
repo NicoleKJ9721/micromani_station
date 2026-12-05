@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CameraPreview } from './CameraPreview'
 import type { CameraTelemetry } from '../types'
 
+vi.mock('../api/nativeWire', () => ({ nativeBase: 'http://preview.test' }))
 vi.mock('../api', () => ({
   apiBase: 'http://preview.test',
   mockMode: false,
@@ -38,7 +39,7 @@ describe('CameraPreview', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/cameras/global/stream?t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
     )
     expect(screen.queryByText('No signal')).not.toBeInTheDocument()
   })
@@ -48,7 +49,7 @@ describe('CameraPreview', () => {
 
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/cameras/global/stream?t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
     )
 
     act(() => {
@@ -58,7 +59,7 @@ describe('CameraPreview', () => {
     await waitFor(() =>
       expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
         'src',
-        'http://preview.test/api/cameras/global/stream?t=1',
+        'http://preview.test/api/camera/global/mjpeg?w=960&t=1',
       ),
     )
     expect(screen.queryByText('No signal')).not.toBeInTheDocument()
@@ -69,7 +70,7 @@ describe('CameraPreview', () => {
 
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/cameras/global/stream?t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
     )
   })
 
@@ -90,7 +91,7 @@ describe('CameraPreview', () => {
     await waitFor(() =>
       expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
         'src',
-        'http://preview.test/api/cameras/global/stream?t=1',
+        'http://preview.test/api/camera/global/mjpeg?w=960&t=1',
       ),
     )
     expect(fetchMock).not.toHaveBeenCalled()

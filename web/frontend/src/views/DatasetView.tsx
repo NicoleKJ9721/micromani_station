@@ -94,10 +94,10 @@ interface ReviewDataset {
 }
 
 const cameras: ReviewCamera[] = [
-  { key: 'global', label: '全局相机', model: 'IMX335', resolution: '1920x1080', aspectRatio: '16 / 9' },
-  { key: 'wrist_left', label: '左腕相机', model: 'IMX335', resolution: '1920x1080', aspectRatio: '16 / 9' },
-  { key: 'wrist_right', label: '右腕相机', model: 'IMX335', resolution: '1920x1080', aspectRatio: '16 / 9' },
-  { key: 'microscope', label: '显微相机', model: '4K UHD', resolution: '3840x2160', aspectRatio: '16 / 9' },
+  { key: 'global', label: '全局相机', model: 'UVC', resolution: '1920x1080', aspectRatio: '16 / 9' },
+  { key: 'wrist_left', label: '左腕相机', model: 'UVC', resolution: '1920x1080', aspectRatio: '16 / 9' },
+  { key: 'wrist_right', label: '右腕相机', model: 'UVC', resolution: '1920x1080', aspectRatio: '16 / 9' },
+  { key: 'microscope', label: '显微相机', model: 'TD-D 4K', resolution: '3840x2160', aspectRatio: '16 / 9' },
 ]
 
 const axisLabels = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']

@@ -100,49 +100,6 @@ describe('真实夹爪请求的异步归属', () => {
     expect(store.getState().gripperCommand.left.phase).toBe('accepted')
   })
 
-  it('迟到的配置回读不能撤销后续断使能及其权威回读', async () => {
-    store.getState().issueManualGripperMove('left', 'enable')
-    await respond(0, { ok: true })
-    expect(requests[1].url).toContain('/api/settings')
-    store.getState().issueManualGripperMove('left', 'disable')
-    await respond(2, { ok: true })
-    await respond(3, configWithGripper({ leftEnabled: false }))
-    await respond(1, configWithGripper({ leftEnabled: true }))
-
-    expect(store.getState().config.gripper.leftEnabled).toBe(false)
-    expect(store.getState().gripperCommand.left).toMatchObject({ phase: 'accepted', command: 'disable' })
-  })
-
-  it('全量配置回读不能覆盖另一侧刚提交的请求', async () => {
-    store.getState().issueManualGripperMove('left', 'enable')
-    await respond(0, { ok: true })
-    store.getState().issueManualGripperMove('right', 'enable')
-    await respond(1, configWithGripper({ leftEnabled: true, rightEnabled: false }))
-
-    expect(store.getState().config.gripper.rightEnabled).toBe(true)
-    await respond(2, { ok: true })
-    await respond(3, configWithGripper({ leftEnabled: true, rightEnabled: true }))
-  })
-
-  it('全量配置回读不能覆盖期间收到的新配置', async () => {
-    store.getState().issueManualGripperMove('left', 'enable')
-    await respond(0, { ok: true })
-    const latestConfig = configWithGripper({ leftEnabled: true, commandForceLimitN: 3 })
-    store.setState({ config: latestConfig })
-    await respond(1, configWithGripper({ leftEnabled: true, commandForceLimitN: 8 }))
-
-    expect(store.getState().config.gripper.commandForceLimitN).toBe(3)
-  })
-
-  it('当前启停请求成功仍应用权威回读', async () => {
-    store.getState().issueManualGripperMove('left', 'enable')
-    await respond(0, { ok: true })
-    await respond(1, configWithGripper({ leftEnabled: false }))
-
-    expect(store.getState().config.gripper.leftEnabled).toBe(false)
-    expect(store.getState().gripperCommand.left).toMatchObject({ phase: 'accepted', command: 'enable' })
-  })
-
   it('当前启停请求 HTTP 失败仍报告失败并回滚其请求标志', async () => {
     store.getState().issueManualGripperMove('left', 'enable')
     await respond(0, { detail: { message: '端口不可用' } }, 503)

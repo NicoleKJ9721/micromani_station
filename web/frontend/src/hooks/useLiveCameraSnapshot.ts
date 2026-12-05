@@ -5,7 +5,8 @@
  * 全局阅读顺序与关联文件：docs/CODE_READING_GUIDE.md；逐文件目录：docs/SOURCE_INDEX.md。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { apiBase, mockMode } from '../api'
+import { mockMode } from '../api'
+import { nativeBase } from '../api/nativeWire'
 import type { CameraTelemetry } from '../types'
 
 const CAMERA_RETRY_DELAY_MS = 2500
@@ -25,7 +26,7 @@ export function useLiveCameraSnapshot(cameraKey: CameraTelemetry['key'], health?
   const streamEnabled = !mockMode && (health !== 'error' || manualRefreshCamera === cameraKey)
   const liveImageEnabled = streamEnabled
   const snapshotUrl = useMemo(
-    () => (streamEnabled ? `${apiBase}/api/cameras/${cameraKey}/stream?t=${streamNonce}` : null),
+    () => (streamEnabled ? `${nativeBase}/api/camera/${cameraKey}/mjpeg?w=960&t=${streamNonce}` : null),
     [cameraKey, streamEnabled, streamNonce],
   )
   const streamFailed = Boolean(snapshotUrl && failedStreamUrl === snapshotUrl)

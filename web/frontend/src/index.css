@@ -630,7 +630,7 @@ select {
 
 .device-chip-row {
   display: grid;
-  grid-template-columns: 1.05fr 1.25fr 0.8fr 0.8fr 1fr;
+  grid-template-columns: 1fr 1.15fr 0.85fr 1.2fr 1fr;     /* MC600 · 跟随误差 · HKVL · 夹爪（开口 + 温度较长）· PICO 手柄 */
   gap: 6px;
   padding: 0 12px 8px;
 }

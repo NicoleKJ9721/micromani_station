@@ -21,7 +21,6 @@ import {
   enableMotionSide,
   fetchConfig,
   fetchHardwareStatus,
-  fetchParameterSnapshots,
   fetchRecordStatus,
   finishSession as finishRecordSessionApi,
   gripperCommand as gripperCommandApi,
@@ -1653,47 +1652,8 @@ startBackend: () => {
           logs: appendLog(state.logs, makeLog('ERROR', `原生配置读取失败：${String(error)}`, '[BACKEND]')),
         }))
       })
-    // 网页套接字建立前先拉一次静态配置和硬件概况，首屏不会等到下一帧遥测才有数据。
-    void fetchConfig()
-      .then((config) => {
-        if (!connectionIsCurrent()) return
-        set({ config: normalizeConfig(config) })
-        void get().autoConfigurePicoNetwork().catch((error) => {
-          if (!connectionIsCurrent()) return
-          set((state) => ({
-            logs: appendLog(state.logs, makeLog('WARNING', `PICO network detection failed: ${String(error)}`, '[CAMERA]')),
-          }))
-        })
-      })
-      .catch((error) => {
-        if (!connectionIsCurrent()) return
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('ERROR', `settings fetch failed: ${String(error)}`, '[BACKEND]')),
-        }))
-      })
-    void fetchParameterSnapshots()
-      .then((snapshots) => { if (connectionIsCurrent()) set({ parameterSnapshots: snapshots }) })
-      .catch((error) => {
-        if (!connectionIsCurrent()) return
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('WARNING', `snapshots fetch failed: ${String(error)}`, '[BACKEND]')),
-        }))
-      })
-    void fetchHardwareStatus()
-      .then((status) => {
-        if (!connectionIsCurrent()) return
-        set((state) => ({
-          diagnostics: diagnosticsFromHardwareStatus(state.diagnostics, status),
-          picoConnection: picoConnectionFromHardwareStatus(status) ?? state.picoConnection,
-          logs: appendLog(state.logs, makeLog('INFO', 'Real hardware status probe completed', '[BACKEND]')),
-        }))
-      })
-      .catch((error) => {
-        if (!connectionIsCurrent()) return
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('ERROR', `hardware status fetch failed: ${String(error)}`, '[BACKEND]')),
-        }))
-      })
+    // B-35 第 5 步：旧平台的 /api/settings（整份 AppConfig）、参数快照、硬件探测在新平台没有对应接口，不再拉取；
+    // 页面改读原生快照与 /api/config（nativeConfig），store.config 只剩旧组件的本地默认值。
     let ws: WebSocket
     try {
       const target = new URL(wsUrl)

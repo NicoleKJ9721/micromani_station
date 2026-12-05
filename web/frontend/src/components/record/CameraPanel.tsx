@@ -7,24 +7,23 @@
 import { useRef } from 'react'
 import { Maximize2, Microscope } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { microscopeFps } from '../../data'
 import { useLiveCameraSnapshot } from '../../hooks/useLiveCameraSnapshot'
 import { useTelemetryStore } from '../../stores/telemetry'
-import type { AppConfig, CameraTelemetry } from '../../types'
+import type { NativeConfig } from '../../api/nativeWire'
+import type { CameraTelemetry } from '../../types'
 import { UiCard, UiTag } from '../ui'
 
 const cameraSpecs = {
-  global: { label: '全局', title: '全局相机', model: 'IMX335' },
-  wrist_left: { label: '左腕', title: '左腕相机', model: 'IMX335' },
-  wrist_right: { label: '右腕', title: '右腕相机', model: 'IMX335' },
-  microscope: { label: '显微', title: '显微相机', model: '4K UHD' },
+  global: { label: '全局', title: '全局相机', model: '全局相机' },
+  wrist_left: { label: '左腕', title: '左腕相机', model: '腕部相机' },
+  wrist_right: { label: '右腕', title: '右腕相机', model: '腕部相机' },
+  microscope: { label: '显微', title: '显微相机', model: 'TD-D 4K' },
 } as const
-/** 计算对应的业务值或展示值。 */
-const cameraResolution = (config: AppConfig, kind: keyof typeof cameraSpecs) => {
-  if (kind === 'microscope') return '3840×2160'
-  if (kind === 'global') return config.cameras.globalResolution ?? config.cameras.previewResolution
-  if (kind === 'wrist_left') return config.cameras.wristLeftResolution ?? config.cameras.previewResolution
-  return config.cameras.wristRightResolution ?? config.cameras.previewResolution
+/** 分辨率 / 帧率取自 sides.yaml 的 cameras 段（/api/config 的 camera_info，B-35 第 5 步）。 */
+const cameraInfo = (cfg: NativeConfig | null, kind: keyof typeof cameraSpecs) => cfg?.camera_info?.[kind]
+const cameraResolution = (cfg: NativeConfig | null, kind: keyof typeof cameraSpecs) => {
+  const info = cameraInfo(cfg, kind)
+  return info ? `${info.width}×${info.height}` : '—'
 }
 /** 计算对应的业务值或展示值。 */
 const getFpsColor = (hz: number) => {
@@ -72,17 +71,19 @@ function CameraSlot({ kind, camera, resolution }: CameraSlotProps) {
         </button>
       )}
       <div className="record-camera-label">{spec.label}</div>
-      <div className="record-camera-fps" style={{ color: getFpsColor(kind === 'microscope' ? fps * 30 / microscopeFps : fps) }}>
+      <div className="record-camera-fps" style={{ color: getFpsColor(fps) }}>
         {fps.toFixed(1)} Hz
       </div>
       <div className="record-camera-resolution">{resolution}</div>
     </div>
   )
 }
+const spec = (kind: keyof typeof cameraSpecs) => cameraSpecs[kind]
+
 /** 渲染当前界面单元，并连接所需数据。 */
 export default function CameraPanel() {
   const cameras = useTelemetryStore((s) => s.frame.cameras)
-  const config = useTelemetryStore((s) => s.config)
+  const nativeConfig = useTelemetryStore((s) => s.nativeConfig)
   const roles = Object.keys(cameraSpecs) as (keyof typeof cameraSpecs)[]
 
   return (
@@ -90,20 +91,21 @@ export default function CameraPanel() {
       <div className="record-camera-layout">
         {roles.map((kind) => {
           const microscope = kind === 'microscope'
-          const resolution = cameraResolution(config, kind)
+          const resolution = cameraResolution(nativeConfig, kind)
+          const info = cameraInfo(nativeConfig, kind)
           const camera = cameras.find((item) => item.key === kind)
           return (
             <div className="record-camera-panel" key={kind}>
               <div className="record-camera-meta-row">
                 <span>{cameraSpecs[kind].title}</span>
-                <UiTag>{microscope ? `4K · ${microscopeFps} fps` : resolution}</UiTag>
+                <UiTag>{info ? `${resolution} · ${info.fps} fps${info.record ? '' : ' · 不录制'}` : resolution}</UiTag>
               </div>
-              {microscope && !config.cameras.microscopeEnabled ? (
-                <div className="record-camera-slot record-camera-microscope record-microscope-reserved">
-                  <Microscope size={24} aria-hidden="true" />
-                  <strong>显微通道待接入</strong>
-                  <span>3840 × 2160 · {microscopeFps} fps</span>
-                  <Link to="/settings#camera-microscope">配置显微相机</Link>
+              {nativeConfig && (!info || !info.connected) ? (
+                <div className={`record-camera-slot record-camera-${kind} record-microscope-reserved`}>
+                  {microscope && <Microscope size={24} aria-hidden="true" />}
+                  <strong>{spec(kind).title}未接入</strong>
+                  <span>sides.yaml 的 cameras 段未配置或未连接</span>
+                  <Link to="/settings#cameras">查看相机</Link>
                 </div>
               ) : <CameraSlot kind={kind} camera={camera} resolution={resolution} />}
             </div>

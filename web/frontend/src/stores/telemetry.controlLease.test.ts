@@ -29,7 +29,7 @@ async function live(socket: Socket, patch: Partial<TelemetryFrame> = {}) {
     forceStatus: { safety: { latched: false, canAcknowledge: true } }, ...patch })
   await vi.advanceTimersByTimeAsync(100)
 }
-const commands = () => fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname).filter((path) => /\/api\/(motion|force|gripper)\//.test(path))
+const commands = () => fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname).filter((path) => /\/api\/(motion|force|gripper|safety)\//.test(path))
 
 beforeEach(async () => {
   vi.resetModules()
@@ -116,7 +116,7 @@ describe('真实前端控制租约（HTTP 与 WS 均为离线替身）', () => {
     confirm(socket)
     expect(commands()).toEqual([])
     store.getState().acknowledgeSafety()
-    expect(commands()).toEqual(['/api/motion/safety/acknowledge'])
+    expect(commands()).toEqual(['/api/safety/ack'])
   })
 
   it('租约转 pending 立即撤销启动权并取消旧控制流程，但仍可断使能', async () => {

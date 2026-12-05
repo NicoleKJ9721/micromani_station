@@ -1,6 +1,6 @@
 #!/bin/bash
 # 在 kj-ubuntu 桌面上以应用窗口打开 Web 界面（远程桌面查看用）。已打开则先关闭再重开（加载新版前端）。
-# 用法：tools/open_ui.sh [端口，默认 8080 = 原生网关；18082 = 过渡期旧接口兼容层]
+# 用法：tools/open_ui.sh [端口，默认 8080 = 原生网关]
 PORT=${1:-8080}
 PROFILE="$HOME/.config/micromani-ui-chrome"          # 独立配置目录，避免与日常 Chrome 配置冲突
 pkill -f -- "--user-data-dir=${PROFILE}( |$)" 2>/dev/null
