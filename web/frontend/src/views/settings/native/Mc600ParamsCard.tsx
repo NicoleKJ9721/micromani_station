@@ -9,7 +9,7 @@ import { UiButton, UiCard, UiSpace, UiSwitch, UiText } from '../../../components
 import { useTelemetryStore } from '../../../stores/telemetry'
 import { useNativeAction } from './useNativeAction'
 
-export const SAFE_PARAS = ['HIGH_SPD', 'LOW_SPD', 'HOME_SPD', 'ACC', 'MAN_DIST', 'BACKLASH', 'COMP_SPEED', 'COMP_ZERO',
+const SAFE_PARAS = ['HIGH_SPD', 'LOW_SPD', 'HOME_SPD', 'ACC', 'MAN_DIST', 'BACKLASH', 'COMP_SPEED', 'COMP_ZERO',
   'SOFT_NEG_LIMIT', 'SOFT_POS_LIMIT']
 const READONLY_SHOWN = ['PULSE_EQUIV', 'ENCODER_EQUIV', 'SIGNAL_LEVEL']
 const LABEL: Record<string, string> = {

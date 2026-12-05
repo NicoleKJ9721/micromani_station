@@ -1280,3 +1280,16 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
   - `NativeForceCard`（左右）：端口、采样率、是否去皮；六通道实时值（mN → N / N·m）；去皮；最近 2/5/10/30 s 统计（均值、标准差、峰峰值）；导出最近 30 s CSV。
   - `NativeGripperCard`（左右）：端口 / 站号、初始化 / 使能 / 断使能锁存、夹持状态、温度与降力 / 过热、错误；初始化 / 使能 / 断使能 / 清错。
 - 删掉旧的 SafetyCard（旧阈值表单）、ForceSensorCard（Nano-17 / NI-DAQ / 方向标定）、GripperForceCard（Jodell 抓取）的挂载与对应旧用例 14 个；新增 `SettingsView.force.test.tsx` 3 个。vitest 507 passed。
+
+### [2026-12-05] `[Opus 5.5]` Round 28：B-35 五-E 第 3c 步——设置页“系统连接”Tab 与在线参数
+
+- **网关（e7b84e4）**：index.html 一律 `Cache-Control: no-cache`。此前入口页被浏览器按启发式缓存，部署新前端后仍显示旧界面；资源文件名带哈希，照常缓存。
+- **页头**：去掉旧平台的“选择硬件快照 / 保存硬件快照 / 应用配置 / 确认安全态 / 模拟危险”和 Backend/HAL 说明。复位确认已在“安全监督”卡里，快照改到系统 Tab。
+- **系统连接 Tab**（替换 HalCard / StorageCard）：
+  - `NativeNodesCard`：按驱动列出 safety_supervisor、mc600_hw_*、pgea_hw_*、hkvl_hw_*、pico_bridge、teleop_mapper、recorder、相机的在线状态、轮询频率、数据年龄。
+  - `NativeSnapshotsCard`：参数快照保存 / 加载 / 删除（`/api/settings/snapshots`）。
+  - 录制参数（`recording` 组）。
+- **通用参数卡** `NativeParamsCard(group)`：读 `/api/settings`，同页多卡共用一次读取；只提交改过的键，向量用逗号分隔，格式不对不能保存；显示出厂值，可一键恢复本组出厂值；标出“立即生效 / 需重启某节点”。
+  - 安全与力觉 Tab 加 safety / force 两组；运动控制 Tab 加 motion / manual / arm 三组。teleop / gripper 两组随 3d 放到遥操作 Tab。
+- 3a 留下的 3 个 eslint 错误一并修掉（effect 里同步 setState、组件文件导出常量）；`npm run lint` 通过。
+- 删掉旧页头相关回归用例 6 个；新增 `SettingsView.system.test.tsx` 5 个。vitest 506 passed。

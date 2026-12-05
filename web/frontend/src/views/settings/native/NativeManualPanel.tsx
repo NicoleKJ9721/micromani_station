@@ -50,7 +50,10 @@ export function NativeManualPanel() {
       if (r.ok) setOrigins(await r.json() as Record<string, OriginEntry>)
     } catch { /* 网关不可达时保留上次 */ }
   }
-  useEffect(() => { void refreshOrigins() }, [hw])
+  useEffect(() => {                                                  // 换侧后重读；放到下一拍，避免在 effect 里同步 setState
+    const timer = window.setTimeout(() => { void refreshOrigins() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [hw])
 
   const speedFor = (i: number) => {
     const m = cfg?.manual

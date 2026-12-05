@@ -139,91 +139,6 @@ describe('设置迁移回归', () => {
     expect(returnOrigin).toHaveBeenCalledTimes(2)
   })
 
-  it('先选快照再应用配置，使用后端返回的快照值并保留随后编辑的草稿', async () => {
-    vi.spyOn(api, 'mockMode', 'get').mockReturnValue(false)
-    const snapshot = deferred<Awaited<ReturnType<typeof api.applyParameterSnapshotApi>>>()
-    const applying = deferred<Awaited<ReturnType<typeof api.applyConfig>>>()
-    vi.spyOn(api, 'applyParameterSnapshotApi').mockReturnValue(snapshot.promise)
-    const apply = vi.spyOn(api, 'applyConfig').mockReturnValue(applying.promise)
-    const saved = structuredClone(defaultConfig)
-    saved.teleop.motionProfileDecSec = 0.4
-    await show('storage')
-    act(() => useTelemetryStore.getState().applyParameterSnapshot('snapshot'))
-    fireEvent.click(screen.getByRole('button', { name: '应用配置' }))
-    expect(apply).not.toHaveBeenCalled()
-    await act(async () => snapshot.resolve({ ok: true, data: { config: saved } }))
-    expect(apply).toHaveBeenCalledTimes(1)
-    expect(apply.mock.calls[0][0]?.teleop.motionProfileDecSec).toBe(0.4)
-    fireEvent.change(screen.getByLabelText('数据集根目录'), { target: { value: 'D:/newer-edit' } })
-    await act(async () => applying.resolve({ ok: true, data: { config: saved } }))
-    expect(useTelemetryStore.getState().config.storage.datasetRoot).toBe('D:/newer-edit')
-    expect(screen.getByLabelText('配置应用状态')).toHaveTextContent('后续修改尚未应用')
-  })
-
-  it('快照在途时编辑目录和 FPS，只将编辑字段合并到快照结果', async () => {
-    vi.spyOn(api, 'mockMode', 'get').mockReturnValue(false)
-    const snapshot = deferred<Awaited<ReturnType<typeof api.applyParameterSnapshotApi>>>()
-    const firstSave = deferred<typeof defaultConfig>()
-    vi.spyOn(api, 'applyParameterSnapshotApi').mockReturnValue(snapshot.promise)
-    const put = vi.spyOn(api, 'putConfig').mockReturnValueOnce(firstSave.promise).mockImplementation(async (config) => config)
-    const saved = structuredClone(defaultConfig)
-    saved.teleop.motionProfileDecSec = 0.4
-    saved.storage.recordFps = 27
-    saved.force.compliance.left.gainUmPerNs[1] += 2
-    const store = useTelemetryStore.getState()
-    store.applyParameterSnapshot('snapshot')
-    const { force, storage } = store.config
-    const gain = [...force.compliance.left.gainUmPerNs]
-    gain[0] += 1
-    store.updateConfig({ storage: { ...storage, datasetRoot: 'D:/newer-edit' }, force: {
-      ...force, compliance: { ...force.compliance, left: { ...force.compliance.left, gainUmPerNs: gain } },
-    } })
-    await act(async () => snapshot.resolve({ ok: true, data: { config: saved } }))
-    const first = put.mock.calls[0][0]
-    expect(first.teleop.motionProfileDecSec).toBe(0.4)
-    expect(first.storage).toMatchObject({ recordFps: 27, datasetRoot: 'D:/newer-edit' })
-    expect(first.force.compliance.left.gainUmPerNs).toEqual([gain[0], saved.force.compliance.left.gainUmPerNs[1]])
-    expect(useTelemetryStore.getState().config).toEqual(first)
-    store.updateConfig({ storage: { ...first.storage, recordFps: 18 } })
-    await act(async () => firstSave.resolve(first))
-    expect(put).toHaveBeenCalledTimes(2)
-    expect(useTelemetryStore.getState().config).toEqual(put.mock.calls[1][0])
-    expect(useTelemetryStore.getState().config.storage).toMatchObject({ recordFps: 18, datasetRoot: 'D:/newer-edit' })
-  })
-
-  it('自动保存失败后，已排队的显式应用仍提交操作者编辑的目录', async () => {
-    vi.spyOn(api, 'mockMode', 'get').mockReturnValue(false)
-    const save = deferred<typeof defaultConfig>()
-    vi.spyOn(api, 'putConfig').mockReturnValueOnce(save.promise)
-    const apply = vi.spyOn(api, 'applyConfig').mockImplementation(async (config) => ({ ok: true, data: { config }, ts: Date.now() }))
-    await show('storage')
-    fireEvent.change(screen.getByLabelText('数据集根目录'), { target: { value: 'D:/requested' } })
-    fireEvent.click(screen.getByRole('button', { name: '应用配置' }))
-    await act(async () => save.reject(new Error('write failed')))
-    expect(apply.mock.calls[0][0]?.storage.datasetRoot).toBe('D:/requested')
-    expect(useTelemetryStore.getState().config.storage.datasetRoot).toBe('D:/requested')
-  })
-
-  it('自动保存失败时在应用配置旁显示原因', async () => {
-    useTelemetryStore.setState({ configSaveError: 'force configuration requires all axes stopped and servos disabled' })
-    await show('safety')
-    expect(screen.getByRole('alert', { name: '设置保存失败' })).toHaveTextContent('设置未保存：force configuration requires')
-  })
-
-  it('数据目录和录制 FPS 可编辑且不会覆盖相机采集 FPS', async () => {
-    await show('storage')
-    const card = within(document.getElementById('storage')!)
-    const cameraFps = useTelemetryStore.getState().config.cameras.fps
-    fireEvent.change(card.getByLabelText('数据集根目录'), { target: { value: 'D:/datasets/session' } })
-    fireEvent.change(card.getByLabelText('录制 FPS'), { target: { value: '15' } })
-    expect(useTelemetryStore.getState().config.storage).toMatchObject({ datasetRoot: 'D:/datasets/session', recordFps: 15 })
-    expect(useTelemetryStore.getState().config.cameras.fps).toBe(cameraFps)
-    for (const [input, expected] of [['0', 1], ['999', 60], ['2.7', 3]] as const) {
-      fireEvent.change(card.getByLabelText('录制 FPS'), { target: { value: input } })
-      expect(useTelemetryStore.getState().config.storage.recordFps).toBe(expected)
-    }
-  })
-
   it.each(['teleop', 'pico', 'teleop-left', 'teleop-right'])('%s hash 挂载对应的视觉或主手面板', async (hash) => {
     await show(hash)
     const isPico = hash === 'teleop' || hash === 'pico'
@@ -235,23 +150,6 @@ describe('设置迁移回归', () => {
     await show('hal')
     expect(screen.queryByText('开机回工作原点')).not.toBeInTheDocument()
     expect(useTelemetryStore.getState().config.motion).not.toHaveProperty('homeOnStartup')
-  })
-
-  it('全局快照可恢复和删除，运动快照不混入全局列表', async () => {
-    useTelemetryStore.getState().saveParameterSnapshot('all', '全局审查快照')
-    useTelemetryStore.getState().saveParameterSnapshot('motion-left', '运动审查快照')
-    const snapshot = useTelemetryStore.getState().parameterSnapshots.find((item) => item.scope === 'all')!
-    const apply = vi.spyOn(useTelemetryStore.getState(), 'applyParameterSnapshot')
-    const remove = vi.spyOn(useTelemetryStore.getState(), 'deleteParameterSnapshot')
-    await show('hal')
-    const dropdown = screen.getByText('选择硬件快照').closest('details')!
-    fireEvent.click(screen.getByText('选择硬件快照'))
-    expect(within(dropdown).queryByText('运动审查快照')).not.toBeInTheDocument()
-    fireEvent.click(within(dropdown).getByRole('button', { name: '全局审查快照' }))
-    expect(apply).toHaveBeenCalledExactlyOnceWith(snapshot.id)
-    fireEvent.click(within(dropdown).getByRole('button', { name: '删除 全局审查快照' }))
-    expect(remove).toHaveBeenCalledExactlyOnceWith(snapshot.id)
-    expect(apply).toHaveBeenCalledTimes(1)
   })
 
 })

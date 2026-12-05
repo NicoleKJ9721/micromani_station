@@ -6090,3 +6090,16 @@ select {
   color: var(--color-warning, #d97706);
   font-size: 12px;
 }
+
+.native-param-input.wide {
+  width: 180px;
+}
+
+.native-param-input.invalid {
+  border-color: var(--color-error, #dc2626);
+}
+
+.native-overridden {
+  margin-left: 4px;
+  color: var(--color-primary, #2563eb);
+}
