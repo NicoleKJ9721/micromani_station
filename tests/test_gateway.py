@@ -447,5 +447,6 @@ def test_spa_deep_links_fall_back_to_index(rig):
     for path in ("/", "/settings", "/record", "/dataset/abc"):            # 前端路由：直接打开 / 刷新
         r = client.get(path)
         assert r.status_code == 200 and "界面" in r.text, path
+        assert r.headers["cache-control"] == "no-cache", path                # 入口页不缓存，更新前端后立即生效
     assert client.get("/assets/missing.js").status_code == 404           # 缺失资源不冒充 HTML
     assert client.get("/api/does-not-exist").status_code == 404
