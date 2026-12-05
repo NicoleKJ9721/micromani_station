@@ -6103,3 +6103,11 @@ select {
   margin-left: 4px;
   color: var(--color-primary, #2563eb);
 }
+
+.native-camera-preview {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: #000;
+  border-radius: 6px;
+}

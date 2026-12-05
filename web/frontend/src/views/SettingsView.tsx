@@ -6,7 +6,6 @@
 import { UiSpace, UiTabs, UiTag, UiText, UiTitle } from '../components/ui'
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { ActionCompareModal } from '../components/ActionCompareModal'
 import { useTelemetryStore } from '../stores/telemetry'
 import { NativeManualPanel } from './settings/native/NativeManualPanel'
 import { NativeForceCard, NativeGripperCard, NativeSafetyCard } from './settings/native/NativeSafetyCards'
@@ -14,49 +13,43 @@ import { NativeMemoryCard } from './settings/native/NativeMemoryCard'
 import { Mc600ParamsCard } from './settings/native/Mc600ParamsCard'
 import { NativeNodesCard } from './settings/native/NativeNodesCard'
 import { NativeTeleopCard } from './settings/native/NativeTeleopCard'
+import { NativeCameraCard } from './settings/native/NativeCameraCard'
 import { NativeParamsCard, NativeSnapshotsCard } from './settings/native/NativeParams'
-import { MicroscopeCameraCard } from './settings/MicroscopeCameraCard'
-import { CameraCard } from './settings/CameraCard'
-import { WristCameraIdentification } from '../components/WristCameraIdentification'
-import { PicoVisionCard } from './settings/PicoVisionCard'
-import {
-  type PendingComparison,
-} from './settings/shared'
-import type {
-  TelemetryFrame,
-} from '../types'
 
-const cameraOrder = ['global', 'wrist_left', 'wrist_right'] as const
-const emptyCameras: TelemetryFrame['cameras'] = []
+const emptyKeys: string[] = []
 
 const hashLabels: Record<string, string> = {
   nodes: 'ROS 2 节点',
   snapshots: '参数快照',
   storage: '数据录制',
+  safety: '安全监督',
+  'force-left': '六维力',
+  'force-grippers': '夹爪',
   'params-safety': '安全与力觉参数',
+  manual: '手动控制',
+  memory: '动作记忆',
+  'motion-left': 'MC600 控制器参数',
   'params-motion': '运动参数',
-  safety: '安全链路',
-  teleop: 'PICO-4 视觉推流',
-  'motion-left': '左运动控制卡',
-  'motion-right': '右运动控制卡',
-  'camera-microscope': '显微成像单元',
-  'camera-global': '全局相机',
-  'camera-left': '左腕相机',
-  'camera-right': '右腕相机',
-  'force-left': '左臂六维力',
-  'force-right': '右臂六维力',
-  'force-grippers': '双侧夹爪力感知',
   'teleop-pico': 'PICO 4 遥操作',
   'params-teleop': '遥操作映射参数',
   'params-gripper': '夹爪驱动参数',
-  manual: '手动控制',
+  cameras: '相机',
+  'camera-microscope': '显微相机',
+  'camera-global': '全局相机',
+  'camera-left': '左腕相机',
+  'camera-right': '右腕相机',
+}
+
+const TAB_OF: Record<string, string> = {
+  manual: 'motion', memory: 'motion', 'motion-left': 'motion', 'params-motion': 'motion',
+  'teleop-pico': 'teleop', 'params-teleop': 'teleop', 'params-gripper': 'teleop',
+  cameras: 'vision',
+  safety: 'force', 'force-left': 'force', 'force-grippers': 'force', 'params-safety': 'force',
 }
 
 function tabForHardwareHash(focusHash: string) {
-  if (focusHash === 'manual' || focusHash === 'memory' || focusHash === 'params-motion' || focusHash.startsWith('motion-')) return 'motion'
-  if (focusHash.startsWith('teleop-') || focusHash === 'params-teleop' || focusHash === 'params-gripper') return 'teleop'
-  if (focusHash === 'teleop' || focusHash.startsWith('camera-') || focusHash === 'pico' || focusHash.startsWith('pico-')) return 'vision'
-  if (focusHash.startsWith('force-') || focusHash === 'safety' || focusHash === 'params-safety') return 'force'
+  if (TAB_OF[focusHash]) return TAB_OF[focusHash]
+  if (focusHash.startsWith('camera-')) return 'vision'
   return 'system'
 }
 
@@ -67,17 +60,10 @@ export function SettingsView() {
   const [tabSelection, setTabSelection] = useState(() => ({ focusHash, tab: tabForHardwareHash(focusHash) }))
   const activeTab = tabSelection.focusHash === focusHash ? tabSelection.tab : tabForHardwareHash(focusHash)
   if (tabSelection.focusHash !== focusHash) setTabSelection({ focusHash, tab: activeTab })
-  const config = useTelemetryStore((state) => state.config)
-  const cameras = useTelemetryStore((state) => activeTab === 'vision' ? state.frame.cameras : emptyCameras)
+  const cameraKeys = useTelemetryStore((state) => state.nativeConfig?.cameras ?? emptyKeys)
   useEffect(() => {
-    if (activeTab === 'force' && focusHash.startsWith('force-gripper')) {
-      document.getElementById(focusHash)?.scrollIntoView?.({ block: 'start' })
-    }
+    if (focusHash) document.getElementById(focusHash)?.scrollIntoView?.({ block: 'start' })
   }, [activeTab, focusHash])
-  const updateConfig = useTelemetryStore((state) => state.updateConfig)
-  const injectLog = useTelemetryStore((state) => state.sendBackendCommandLog)
-
-  const [pendingComparison, setPendingComparison] = useState<PendingComparison | null>(null)
 
   return (
     <div className="view-stack hardware-settings-view">
@@ -238,63 +224,22 @@ export function SettingsView() {
 
       {activeTab === 'vision' ? (
         <section className="hardware-settings-page">
-          <div className="module-group">
-            <div className="module-group-head">
-              PICO-4 视觉推流
-              <small>ADB · 网口 · 推流</small>
-            </div>
-            <PicoVisionCard
-              config={config}
-              updateConfig={updateConfig}
-              focusHash={focusHash}
-              injectLog={injectLog}
-            />
-          </div>
-          <div className="module-group">
+          <div className="module-group" id="cameras">
             <div className="module-group-head">
               相机
-              <small>预览 · 调参 · 重连</small>
+              <small>camera_node 状态 · 预览 · UVC 控件（曝光 / 增益 / 白平衡…）</small>
             </div>
-            <WristCameraIdentification onSaved={(savedCameras) => useTelemetryStore.setState((state) => ({
-              config: { ...state.config, cameras: savedCameras },
-            }))} />
+            {cameraKeys.length === 0 && <UiText secondary>sides.yaml 里没有接入的相机。</UiText>}
             <div className="hardware-settings-grid">
-              <MicroscopeCameraCard config={config} camera={cameras.find((item) => item.key === 'microscope')}
-                updateConfig={updateConfig} focusHash={focusHash} />
-              {cameraOrder.map((key) => (
-                <CameraCard
-                  key={key}
-                  cameraKey={key}
-                  camera={cameras.find((camera) => camera.key === key)}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  injectLog={injectLog}
-                  requestComparison={setPendingComparison}
-                />
+              {cameraKeys.map((key) => (
+                <div key={key} id={`camera-${key === 'wrist_left' ? 'left' : key === 'wrist_right' ? 'right' : key}`}>
+                  <NativeCameraCard camKey={key} />
+                </div>
               ))}
             </div>
           </div>
         </section>
       ) : null}
-
-      {pendingComparison && (
-        <ActionCompareModal
-          open
-          title={pendingComparison.title}
-          tone={pendingComparison.tone}
-          impact={pendingComparison.impact}
-          expected={pendingComparison.expected}
-          current={pendingComparison.current}
-          proposed={pendingComparison.proposed}
-          confirmText={pendingComparison.confirmText}
-          onConfirm={() => {
-            void pendingComparison.onConfirm()
-            setPendingComparison(null)
-          }}
-          onCancel={() => setPendingComparison(null)}
-        />
-      )}
 
     </div>
   )

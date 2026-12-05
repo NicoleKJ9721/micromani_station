@@ -147,7 +147,7 @@ function GlobalHardwarePanel() {
             value={drivers.value}
             detail={drivers.detail}
             icon={<RadioTower size={15} />}
-            onClick={() => go('hal')}
+            onClick={() => go('nodes')}
           />
           <HardwareStatusButton
             label="PICO 4 遥操作"
@@ -155,7 +155,7 @@ function GlobalHardwarePanel() {
             value={pico.value}
             detail={pico.detail}
             icon={<Gamepad2 size={15} />}
-            onClick={() => go('teleop')}
+            onClick={() => go('teleop-pico')}
           />
           <HardwareStatusButton
             label="显微相机"
@@ -245,11 +245,11 @@ function ArmHardwarePanel({
       </div>
 
       <div className="device-chip-row">
-        <DeviceChip label="MC600" state={motionState} value={arm.value} title={arm.detail} icon={<Cpu size={14} />} onClick={() => go(side === 'left' ? 'motion-left' : 'motion-right')} />
-        <DeviceChip label="跟随误差" state={following.state} value={following.value} title={following.detail} icon={<RadioTower size={14} />} onClick={() => go(side === 'left' ? 'motion-left' : 'motion-right')} />
-        <DeviceChip label={forceModel} state={forceState} value={forceUnit} title={`${force.value} ${force.detail}`} icon={<Waves size={14} />} onClick={() => go(side === 'left' ? 'force-left' : 'force-right')} />
-        <DeviceChip label="夹爪" state={gripper.state} value={gripperValue} title={gripper.detail} icon={<Hand size={14} />} onClick={() => go(side === 'left' ? 'gripper-left' : 'gripper-right')} />
-        <DeviceChip label="PICO 手柄" state={hand.state} value={hand.value} title={hand.detail} icon={<Gamepad2 size={14} />} onClick={() => go(side === 'left' ? 'teleop-left' : 'teleop-right')} />
+        <DeviceChip label="MC600" state={motionState} value={arm.value} title={arm.detail} icon={<Cpu size={14} />} onClick={() => go('motion-left')} />
+        <DeviceChip label="跟随误差" state={following.state} value={following.value} title={following.detail} icon={<RadioTower size={14} />} onClick={() => go('motion-left')} />
+        <DeviceChip label={forceModel} state={forceState} value={forceUnit} title={`${force.value} ${force.detail}`} icon={<Waves size={14} />} onClick={() => go('force-left')} />
+        <DeviceChip label="夹爪" state={gripper.state} value={gripperValue} title={gripper.detail} icon={<Hand size={14} />} onClick={() => go('force-grippers')} />
+        <DeviceChip label="PICO 手柄" state={hand.state} value={hand.value} title={hand.detail} icon={<Gamepad2 size={14} />} onClick={() => go('teleop-pico')} />
       </div>
 
       <div className="arm-hardware-layout">
@@ -274,11 +274,11 @@ function ArmHardwarePanel({
             ))}
           </div>
           <div className="axis-chart-pair">
-            <button className="axis-chart-card" type="button" onClick={() => go(side === 'left' ? 'motion-left' : 'motion-right')}>
+            <button className="axis-chart-card" type="button" onClick={() => go('motion-left')}>
               <UiText strong>平移轴位置 · µm</UiText>
               <AxisGroupChart history={history} side={hardwareSide} group="translation" />
             </button>
-            <button className="axis-chart-card" type="button" onClick={() => go(side === 'left' ? 'motion-left' : 'motion-right')}>
+            <button className="axis-chart-card" type="button" onClick={() => go('motion-left')}>
               <UiText strong>旋转轴角度 · °</UiText>
               <AxisGroupChart history={history} side={hardwareSide} group="rotation" />
             </button>
@@ -287,7 +287,7 @@ function ArmHardwarePanel({
       </div>
 
       <div className="arm-force-layout">
-        <button className="force-chart-card" type="button" onClick={() => go(side === 'left' ? 'force-left' : 'force-right')}>
+        <button className="force-chart-card" type="button" onClick={() => go('force-left')}>
           <UiText strong>{forceModel} {voltage ? '未标定电压' : '六维力觉'}</UiText>
           <ForceChart history={history} side={hardwareSide} height={116} voltage={voltage} />
         </button>

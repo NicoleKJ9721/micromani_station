@@ -39,11 +39,11 @@ async function show(hash: string) {
 }
 
 describe('设置迁移回归', () => {
-  it.each(['teleop', 'pico', 'teleop-pico', 'params-teleop'])('%s hash 挂载对应的视觉或遥操作面板', async (hash) => {
+  it.each([['teleop-pico', '遥操作'], ['params-gripper', '遥操作'], ['cameras', '视觉'], ['force-grippers', '安全与力觉'],
+    ['memory', '运动控制'], ['nodes', '系统连接']])('%s hash 打开 %s Tab 并挂载对应面板', async (hash, tab) => {
     await show(hash)
-    const isPico = hash === 'teleop' || hash === 'pico'
-    expect(screen.getByRole('tab', { name: isPico ? '视觉' : '遥操作' })).toHaveAttribute('aria-selected', 'true')
-    expect(document.getElementById(isPico ? 'teleop' : hash)).not.toBeNull()
+    expect(screen.getByRole('tab', { name: tab })).toHaveAttribute('aria-selected', 'true')
+    expect(document.getElementById(hash)).not.toBeNull()
   })
 
   it('移除开机回工作原点设置', async () => {

@@ -1325,7 +1325,7 @@ describe('AppStation M0 frontend', () => {
     expect(motionButton).toBeTruthy()
     fireEvent.click(motionButton!)
     expect(window.location.pathname).toBe('/settings')
-    expect(window.location.hash).toBe('#motion-right')
+    expect(window.location.hash).toBe('#motion-left')
     await waitFor(() => {
       expect(screen.getByText('MC600 · 硬件左臂')).toBeInTheDocument()       // B-35：运动 Tab 改为新平台卡片
     })
@@ -1352,32 +1352,6 @@ describe('AppStation M0 frontend', () => {
     await expect(api.stopPicoVision()).resolves.toMatchObject({ path: '/pico/vision/stop' })
   })
 
-  it('renders visual PICO status and current IMX335 camera hardware', async () => {
-    window.history.pushState({}, '', '/settings#teleop')
-    await renderApp()
-
-    const picoCard = document.querySelector<HTMLElement>('#teleop')
-    const picoStrip = picoCard?.querySelector<HTMLElement>('.pico-status-strip')
-    expect(picoStrip).toBeTruthy()
-    expect(picoStrip).toHaveTextContent('10.90.129.166:5555')
-    expect(picoStrip).toHaveTextContent('IF 13')
-    expect(picoStrip).toHaveTextContent('IMX335 / index 1')
-
-    const cameraCards = [
-      document.querySelector<HTMLElement>('#camera-global'),
-      document.querySelector<HTMLElement>('#camera-left'),
-      document.querySelector<HTMLElement>('#camera-right'),
-    ]
-    for (const card of cameraCards) {
-      expect(card).toBeTruthy()
-      expect(card).toHaveTextContent('IMX335')
-      expect(card?.querySelector('.camera-status-strip')).toBeTruthy()
-    }
-    expect(defaultConfig.cameras.global).toBe('IMX335 / index 0')
-    expect(defaultConfig.cameras.wristLeft).toBe('index -1')
-    expect(defaultConfig.cameras.wristRight).toBe('index -1')
-  })
-
   it('global status bar shows PICO 4 from the native snapshot (B-35)', async () => {
     await renderApp()
     const statusBar = document.querySelector<HTMLElement>('.status-bar')
@@ -1394,29 +1368,6 @@ describe('AppStation M0 frontend', () => {
     await waitFor(() => expect(statusBar).toHaveTextContent('PICO 4 已连接'))
   })
 
-  it('routes PICO vision controls through backend commands', async () => {
-    window.history.pushState({}, '', '/settings#teleop')
-    const connectSpy = vi.spyOn(api, 'connectPicoAdb').mockResolvedValue({ ok: true })
-    const statusSpy = vi.spyOn(api, 'checkPicoStatus').mockResolvedValue({ ok: true, data: { ok: false, message: 'device offline' } })
-    const startSpy = vi.spyOn(api, 'startPicoVision').mockResolvedValue({ ok: true })
-    const stopSpy = vi.spyOn(api, 'stopPicoVision').mockResolvedValue({ ok: true })
-
-    await renderApp()
-
-    fireEvent.click((await screen.findByText('连接无线 ADB')).closest('button')!)
-    await waitFor(() => expect(connectSpy).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByText('检查状态').closest('button')!)
-    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByText('启动视觉').closest('button')!)
-    await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByText('停止视觉').closest('button')!)
-    await waitFor(() => expect(stopSpy).toHaveBeenCalledTimes(1))
-
-    expect(statusSpy).toHaveBeenCalledTimes(1)
-    expect(startSpy).toHaveBeenCalledTimes(1)
-    expect(stopSpy).toHaveBeenCalledTimes(1)
-  })
-
   it('only keeps camera grid overlays on the global preview', async () => {
     await renderApp()
     const globalFrame = document.querySelector<HTMLElement>('.camera-frame-global')
@@ -1430,38 +1381,6 @@ describe('AppStation M0 frontend', () => {
     expect(rightWristFrame?.querySelector('.camera-grid')).toBeNull()
     expect(rightWristFrame?.querySelector('.camera-reticle')).toBeNull()
   })
-
-  it('places camera parameter actions inside the tuning panel', async () => {
-    window.history.pushState({}, '', '/settings#camera-global')
-    await renderApp()
-    const globalCameraCard = document.querySelector<HTMLElement>('#camera-global')
-    expect(globalCameraCard).toBeTruthy()
-    const headerActions = globalCameraCard!.querySelector<HTMLElement>('.hardware-config-actions')
-    const tuningPanel = globalCameraCard!.querySelector<HTMLElement>('.camera-tuning-panel')
-
-    expect(tuningPanel).toBeTruthy()
-    expect(within(tuningPanel!).getByText('曝光 / 增益')).toBeInTheDocument()
-    expect(within(tuningPanel!).getByText('应用参数')).toBeInTheDocument()
-    expect(within(tuningPanel!).getByText('重连预览')).toBeInTheDocument()
-    expect(headerActions?.textContent ?? '').not.toContain('应用参数')
-  })
-
-  it('shows before and after values before applying camera parameters', async () => {
-    window.history.pushState({}, '', '/settings#camera-global')
-    await renderApp()
-    const globalCameraCard = document.querySelector<HTMLElement>('#camera-global')
-    expect(globalCameraCard).toBeTruthy()
-
-    fireEvent.click(within(globalCameraCard!).getByRole('button', { name: '应用参数' }))
-
-    const dialog = (await screen.findByText('应用全局相机参数')).closest('[role="dialog"]') as HTMLElement
-    expect(dialog).toBeTruthy()
-    expect(within(dialog).getByText('当前')).toBeInTheDocument()
-    expect(within(dialog).getByText('将应用')).toBeInTheDocument()
-    expect(within(dialog).getAllByText('Exposure').length).toBeGreaterThan(0)
-    expect(within(dialog).getAllByText('Gain').length).toBeGreaterThan(0)
-    expect(within(dialog).getByRole('button', { name: '确认应用' })).toBeInTheDocument()
-  }, 10000)
 
   it('shows millisecond timestamps and full native diagnostic messages in the log panel', async () => {
     useTelemetryStore.setState({

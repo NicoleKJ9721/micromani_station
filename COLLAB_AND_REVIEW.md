@@ -1302,3 +1302,14 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - SettingsView 壳层去掉主手回原点防重入锁、teleopFrame、gripperPositions 等旧状态。
 - 小修：PGEA 未初始化时 grip_state = 255 显示为“未知（未初始化）”；参数卡无改动时按钮显示“保存”。
 - 删掉 Omega.7 / EPG006 相关旧用例 21 个（App.test 15、SettingsView.gripper.test 2、regressions 4）；新增 `SettingsView.teleop.test.tsx` 3 个。vitest 488 passed，lint 通过。
+
+### [2026-12-05] `[Opus 5.5]` Round 30：B-35 五-E 第 3e 步——设置页“视觉”Tab（设置页改造完成）
+
+- **视觉 Tab**：按 `/api/config` 的 cameras 逐路一张 `NativeCameraCard`：
+  - camera_node 状态：在线 / 离线 / 过期、设备（sim 标“合成画面”）、分辨率、实测 / 目标帧率、帧数 · 重连、错误；是否录入数据集。
+  - MJPEG 预览（`/api/camera/{key}/mjpeg?w=960`），显微相机默认打开，其余按需打开（省带宽）。
+  - UVC 控件（`/api/camera/{key}/controls`，v4l2-ctl）：菜单 / 开关 / 数值三类输入，inactive 的控件禁用（如自动曝光开时的曝光时间）；只下发改过的项，可选保存到 camera_controls.json（相机重开后自动重新下发）；恢复默认。合成画面相机显示后端原因。
+- 下线旧卡：PicoVisionCard（PICO-4 视觉推流，新平台后端无此功能）、MicroscopeCameraCard / CameraCard / WristCameraIdentification（旧平台的设备识别与 config.json 写法）。
+- SettingsView 壳层：hash → Tab 改为查表；任意 hash 自动滚动到对应面板；去掉 ActionCompareModal 与旧 config 依赖。仪表盘各卡片 / 芯片的跳转改指向新面板 id（nodes、teleop-pico、motion-left、force-left、force-grippers）。
+- 删旧用例 5 个（App.test 4、SettingsView.cameraIdentification 1）；hash 路由用例改为 6 个 Tab 各一例；新增 `SettingsView.vision.test.tsx` 3 个。vitest 488 passed，lint 通过。
+- 至此设置页五个 Tab 都改为新平台原生接口。下一步：第 4 步录制 / 数据集页，第 5 步删兼容层与旧组件。
