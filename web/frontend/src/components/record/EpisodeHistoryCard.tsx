@@ -35,7 +35,11 @@ function backendStatus(status: DatasetEpisodeStatusApi) {
 /** 渲染当前界面单元，并连接所需数据。 */
 export default function EpisodeHistoryCard() {
   const history = useTelemetryStore((s) => s.recordSession.episodeHistory)
-  const datasetName = useTelemetryStore((s) => s.recordSession.datasetName)
+  // 新平台：当前数据集与已存条数取自录制节点状态（/recorder/status）；每存一条重新读取列表。
+  const nativeDataset = useTelemetryStore((s) => String((s.native?.recorder as Record<string, unknown> | null | undefined)?.dataset ?? ''))
+  const savedEpisodes = useTelemetryStore((s) => Number((s.native?.recorder as Record<string, unknown> | null | undefined)?.saved_episodes ?? 0))
+  const sessionDataset = useTelemetryStore((s) => s.recordSession.datasetName)
+  const datasetName = nativeDataset || sessionDataset
   const navigate = useNavigate()
   const [serverDatasets, setServerDatasets] = useState<DatasetApi[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -56,7 +60,7 @@ export default function EpisodeHistoryCard() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [savedEpisodes, nativeDataset])
 
   const recent = useMemo<RecentEpisode[]>(() => {
     const liveIndices = new Set(history.map((episode) => episode.index))

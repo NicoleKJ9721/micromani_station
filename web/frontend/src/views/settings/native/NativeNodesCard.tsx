@@ -1,29 +1,7 @@
 /** ROS 2 节点状态（新平台，B-35 五-E 第 3c 步）：替换旧平台的 HAL 通信卡。按驱动列出在线、轮询频率、数据年龄。 */
-import { fresh, type NativeSnapshot } from '../../../api/nativeWire'
 import { UiCard, UiTag, UiText } from '../../../components/ui'
+import { nodeRows } from '../../../nativeStatus'
 import { useTelemetryStore } from '../../../stores/telemetry'
-
-type Rec = Record<string, unknown>
-const HW_CN: Record<string, string> = { hw_left: '左', hw_right: '右' }
-
-interface Row { name: string; node: string; ok: boolean | null; detail: string }
-
-function nodeRows(snap: NativeSnapshot | null): Row[] {
-  const rows: Row[] = []
-  const age = (r: Rec | null | undefined) => (r && typeof r.age_s === 'number' ? `${(r.age_s * 1000).toFixed(0)} ms 前` : '—')
-  const hz = (r: Rec | null | undefined) => (r && typeof r.loop_rate_hz === 'number' ? `${r.loop_rate_hz.toFixed(0)} Hz · ` : '')
-  const add = (name: string, node: string, r: Rec | null | undefined, onlineKey = 'online') =>
-    rows.push({ name, node, ok: r ? fresh(r) && r[onlineKey] !== false : null, detail: `${hz(r)}${age(r)}` })
-  add('安全监督', 'safety_supervisor', snap?.safety as Rec | undefined, '_')
-  for (const hw of ['hw_left', 'hw_right']) add(`${HW_CN[hw]}臂 MC600`, `mc600_${hw}`, snap?.arms?.[hw as 'hw_left'] as Rec | undefined)
-  for (const hw of ['hw_left', 'hw_right']) add(`${HW_CN[hw]}夹爪 PGEA`, `pgea_${hw}`, snap?.grippers?.[hw as 'hw_left'] as Rec | undefined)
-  for (const hw of ['hw_left', 'hw_right']) add(`${HW_CN[hw]}六维力 HKVL`, `hkvl_${hw}`, snap?.force_status?.[hw as 'hw_left'] as Rec | undefined, 'connected')
-  add('PICO 桥', 'pico_bridge', snap?.xr as Rec | undefined, '_')
-  add('遥操作映射', 'teleop_mapper', snap?.teleop as Rec | undefined, '_')
-  add('录制', 'recorder', snap?.recorder as Rec | undefined, '_')
-  for (const [key, c] of Object.entries(snap?.cameras ?? {})) add(`相机 ${key}`, `camera_${key}`, c as Rec | null)
-  return rows
-}
 
 export function NativeNodesCard() {
   const native = useTelemetryStore((state) => state.native)

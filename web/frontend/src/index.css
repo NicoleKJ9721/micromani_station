@@ -6111,3 +6111,43 @@ select {
   background: #000;
   border-radius: 6px;
 }
+
+.native-record-flow {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.native-record-flow span {
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  background: var(--color-bg-muted, #f1f5f9);
+  color: var(--color-text-muted, #64748b);
+}
+
+.native-record-flow span.done {
+  color: var(--color-success-text, #15803d);
+}
+
+.native-record-flow span.active {
+  background: var(--color-primary, #2563eb);
+  color: #fff;
+}
+
+.native-record-stats {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.record-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.record-nodes-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

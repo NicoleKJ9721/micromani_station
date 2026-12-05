@@ -5,7 +5,6 @@ import { formatApiErrorMessage, stopMotionSide } from './api'
 import App from './App'
 import { ActionCompareModal } from './components/ActionCompareModal'
 import { LogPanel } from './components/LogPanel'
-import EpisodeControlPanel from './components/record/EpisodeControlPanel'
 import { defaultConfig, defaultDiagnostics } from './data'
 import { telemetryStaleAfterMs } from './hardwareStatus'
 import { initialMotionCommand } from './stores/motionCommands'
@@ -363,74 +362,10 @@ describe('AppStation M0 frontend', () => {
     expect(within(screen.getByRole('main')).getByText('相机预览')).toBeInTheDocument()
     expect(screen.getByText('运动与力觉监看')).toBeInTheDocument()
     expect(screen.getByText('录制控制')).toBeInTheDocument()
-    expect(screen.getByText('开始采集会话')).toBeInTheDocument()
+    expect(screen.getByText('切换 / 新建数据集')).toBeInTheDocument()
     expect(screen.getByText('力觉安全监控')).toBeInTheDocument()
     expect(document.querySelector('.record-camera-placeholder-wrist_left')).toBeTruthy()
     expect(document.querySelector('.record-camera-placeholder-wrist_right')).toBeTruthy()
-  })
-
-  it('录制快捷键保留按钮的空格操作，组合键不会回原点或切换离合器', async () => {
-    window.history.pushState({}, '', '/record')
-    await renderApp()
-    const original = useTelemetryStore.getState()
-    const saveRecordEpisode = vi.fn(), homeRecordArms = vi.fn(), toggleRecordClutch = vi.fn()
-    try {
-      act(() => useTelemetryStore.setState({ saveRecordEpisode, homeRecordArms, toggleRecordClutch,
-        recordSession: { ...original.recordSession, phase: 'recording' } }))
-      const stop = screen.getByRole('button', { name: '全局急停' })
-      expect(fireEvent.keyDown(stop, { key: ' ' })).toBe(true)
-      expect(saveRecordEpisode).not.toHaveBeenCalled()
-      expect(fireEvent.keyDown(document.body, { key: ' ' })).toBe(false)
-      expect(saveRecordEpisode).toHaveBeenCalledOnce()
-      act(() => useTelemetryStore.setState({ recordSession: { ...original.recordSession, phase: 'idle' } }))
-      fireEvent.keyDown(document.body, { key: 'Control', ctrlKey: true })
-      fireEvent.keyDown(document.body, { key: 'r', ctrlKey: true })
-      fireEvent.keyUp(document.body, { key: 'Control' })
-      expect(homeRecordArms).not.toHaveBeenCalled()
-      expect(toggleRecordClutch).not.toHaveBeenCalled()
-      fireEvent.keyDown(document.body, { key: 'Control', ctrlKey: true })
-      fireEvent.keyUp(document.body, { key: 'Control' })
-      expect(toggleRecordClutch).toHaveBeenCalledOnce()
-      act(() => {
-        useTelemetryStore.getState().stopMock()
-        useTelemetryStore.setState({ frame: { ...original.frame, gripperPositions: [1, 1] },
-          recordSession: { ...original.recordSession, phase: 'resetting', resetReady: true, returnOriginInFlight: false,
-            participation: { version: 'appstation.participation.v1', arms: ['left'], grippers: ['left'] } } })
-      })
-      fireEvent.keyDown(document.body, { key: 'ArrowRight' })
-      expect(screen.getByRole('dialog', { name: '夹爪未张开' })).toBeInTheDocument()
-      fireEvent.keyDown(document.body, { key: 'r' })
-      expect(homeRecordArms).not.toHaveBeenCalled()
-    } finally {
-      act(() => useTelemetryStore.setState({ saveRecordEpisode: original.saveRecordEpisode,
-        homeRecordArms: original.homeRecordArms, toggleRecordClutch: original.toggleRecordClutch, recordSession: original.recordSession }))
-    }
-  })
-
-  it('exposes Kalman filter controls on the record page', async () => {
-    window.history.pushState({}, '', '/record')
-    await renderApp()
-
-    expect(screen.getByText('卡尔曼滤波')).toBeInTheDocument()
-    expect(screen.getByText('遗忘因子 beta')).toBeInTheDocument()
-    expect(screen.getByText('平移测量方差 R')).toBeInTheDocument()
-    expect(screen.getByText('平移阈值 v_th')).toBeInTheDocument()
-    expect(screen.getByText('旋转测量方差 R')).toBeInTheDocument()
-    expect(screen.getByText('旋转阈值 v_th')).toBeInTheDocument()
-    const recordSidebar = document.querySelector('.record-page-side')
-    expect(recordSidebar).toContainElement(screen.getByText('卡尔曼滤波'))
-    expect(recordSidebar?.textContent?.indexOf('录制历史')).toBeLessThan(
-      recordSidebar?.textContent?.indexOf('卡尔曼滤波') ?? -1,
-    )
-    expect(recordSidebar?.textContent?.indexOf('硬件状态')).toBeLessThan(
-      recordSidebar?.textContent?.indexOf('卡尔曼滤波') ?? -1,
-    )
-
-    const toggle = screen.getByRole('checkbox', { name: '卡尔曼滤波开关' })
-    expect(toggle).not.toBeChecked()
-    fireEvent.click(toggle)
-
-    expect(useTelemetryStore.getState().config.teleop.kalmanFilterEnabled).toBe(true)
   })
 
   it('shows current-session recording history and opens the dataset page', async () => {
@@ -463,115 +398,6 @@ describe('AppStation M0 frontend', () => {
     expect(await screen.findByText('数据集质检 Dataset')).toBeInTheDocument()
   })
 
-  it('returns left and right slave arms to recorded zero from the record controls', async () => {
-    let resolveOperatorLeftReturn: (value: { ok: boolean }) => void = () => undefined
-    const operatorLeftReturnPromise = new Promise<{ ok: boolean }>((resolve) => {
-      resolveOperatorLeftReturn = resolve
-    })
-    const returnOriginSpy = vi.spyOn(api, 'returnMotionOriginSide').mockImplementation((side) => {
-      if (side === 'right') return operatorLeftReturnPromise
-      return Promise.resolve({ ok: true })
-    })
-
-    window.history.pushState({}, '', '/record')
-    useTelemetryStore.setState((state) => ({
-      frame: {
-        ...state.frame,
-        motionEnabled: { left: true, right: true },
-        motionAxisEnabled: {
-          left: [true, true, true, true, true, true],
-          right: [true, true, true, true, true, true],
-        },
-      },
-    }))
-    await renderApp()
-    act(() => {
-      useTelemetryStore.getState().stopMock()
-      useTelemetryStore.setState((state) => ({
-        telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-        frame: {
-          ...state.frame,
-          wsOk: true,
-          halOk: true,
-          motionEnabled: { left: true, right: true },
-          motionAxisEnabled: {
-            left: [true, true, true, true, true, true],
-            right: [true, true, true, true, true, true],
-          },
-        },
-      }))
-    })
-
-    const leftButton = () => screen.getByText('左从臂回工作原点').closest('button')!
-    const rightButton = () => screen.getByText('右从臂回工作原点').closest('button')!
-
-    fireEvent.click(leftButton())
-    await waitFor(() => expect(returnOriginSpy).toHaveBeenCalledWith('right'), { timeout: 1000 })
-    expect(rightButton()).toBeDisabled()
-
-    resolveOperatorLeftReturn({ ok: true })
-    useTelemetryStore.setState((state) => ({
-      frame: {
-        ...state.frame,
-        motionEnabled: { left: true, right: true },
-        motionAxisEnabled: {
-          left: [true, true, true, true, true, true],
-          right: [true, true, true, true, true, true],
-        },
-      },
-    }))
-    await waitFor(() => expect(rightButton()).toBeEnabled(), { timeout: 1000 })
-    useTelemetryStore.setState((state) => ({
-      frame: {
-        ...state.frame,
-        motionEnabled: { left: true, right: true },
-        motionAxisEnabled: {
-          left: [true, true, true, true, true, true],
-          right: [true, true, true, true, true, true],
-        },
-      },
-    }))
-    await waitFor(() => expect(rightButton()).toBeEnabled(), { timeout: 1000 })
-    fireEvent.click(rightButton())
-    expect(returnOriginSpy.mock.calls).toEqual([['right'], ['left']])
-    await waitFor(() => expect(useTelemetryStore.getState().recordSession.returnOriginInFlight).toBe(false))
-  })
-
-  it('disables record return-to-origin buttons when the motion side is not enabled', async () => {
-    window.history.pushState({}, '', '/record')
-    useTelemetryStore.setState((state) => ({
-      frame: {
-        ...state.frame,
-        motionEnabled: { left: false, right: true },
-        motionAxisEnabled: {
-          left: [false, false, false, false, false, false],
-          right: [true, true, true, true, true, true],
-        },
-      },
-    }))
-
-    await renderApp()
-    act(() => {
-      useTelemetryStore.getState().stopMock()
-      useTelemetryStore.setState((state) => ({
-        telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-        frame: {
-          ...state.frame,
-          wsOk: true,
-          halOk: true,
-          motionEnabled: { left: false, right: true },
-          motionAxisEnabled: {
-            left: [false, false, false, false, false, false],
-            right: [true, true, true, true, true, true],
-          },
-        },
-      }))
-    })
-
-    expect(screen.getByText('左从臂回工作原点').closest('button')).toBeEnabled()
-    expect(screen.getByText('右从臂回工作原点').closest('button')).toBeDisabled()
-  })
-
   it('marks dashboard PICO hand status from the native snapshot (B-35)', async () => {
     const t = Date.now() / 1000
     useTelemetryStore.setState((state) => ({
@@ -601,83 +427,6 @@ describe('AppStation M0 frontend', () => {
     expect(screen.getByText('PICO 4 遥操作')).toBeInTheDocument()
     expect(screen.queryByText('HalServer.exe')).toBeNull()
     expect(screen.queryByText(/Omega\.7/)).toBeNull()
-  })
-
-  it('runs the record precheck, save, and quality report flow', async () => {
-    useTelemetryStore.setState((state) => ({
-      telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-      config: {
-        ...state.config,
-        force: { ...state.config.force, source: 'nidaq' },
-        teleop: { ...state.config.teleop, leftConnected: true, rightConnected: true },
-      },
-      frame: {
-        ...state.frame,
-        teleopHands: state.frame.teleopHands.map((hand) => ({
-          ...hand,
-          connected: true,
-          lastReadOk: true,
-          message: 'test fixture',
-        })),
-      },
-      diagnostics: state.diagnostics.map((item) =>
-        item.key === 'omega7' || item.key === 'gripper' ? { ...item, status: 'ok' } : item,
-      ),
-    }))
-    await renderApp()
-    fireEvent.click(screen.getByRole('link', { name: '录制' }))
-    await waitFor(() => {
-      expect(screen.getByText('开始采集会话')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByRole('checkbox', { name: '右臂' }))
-    fireEvent.click(screen.getByText('开始采集会话').closest('button')!)
-
-    expect(screen.getByText('采集会话开始前硬件检查')).toBeInTheDocument()
-    expect(useTelemetryStore.getState().recordSession.phase).toBe('idle')
-
-    const confirmButton = screen.getByText('确认开始').closest('button')!
-    expect(confirmButton).toBeDisabled()
-    act(() => useTelemetryStore.setState((state) => ({ recordSession: { ...state.recordSession, resetReturnedSides: ['left', 'right'] } })))
-    fireEvent.click(screen.getByRole('checkbox', { name: '已完成' }))
-    await waitFor(() => expect(confirmButton).not.toBeDisabled())
-    fireEvent.click(confirmButton)
-
-    await waitFor(() => expect(useTelemetryStore.getState().recordSession.phase).toBe('recording'))
-    fireEvent.click(screen.getByText(/保存/).closest('button')!)
-    expect(useTelemetryStore.getState().recordSession.phase).toBe('saving')
-    expect(screen.queryByText(/Episode #000/)).not.toBeInTheDocument()
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(useTelemetryStore.getState().recordSession.phase).toBe('saving')
-
-    await waitFor(() => expect(screen.getByText(/Episode #000/)).toBeInTheDocument())
-    fireEvent.click(screen.getByText('接受并继续').closest('button')!)
-    await waitFor(() => expect(useTelemetryStore.getState().recordSession.phase).toBe('resetting'))
-  })
-
-  it.each([
-    ['DATASET_DIRECTORY_CONFLICT', '同名目录已包含非本应用数据集文件，请更换数据集名称。'],
-    ['DATASET_CONTRACT_INCOMPATIBLE', '同名数据集的数据契约缺失或不兼容，无法续录，请更换数据集名称。'],
-    ['DATASET_PARQUET_INVALID', '已有数据集的 Parquet 文件损坏、不完整或格式无效，无法续录。请更换数据集名称开始新录制，并保留原目录以便排查和恢复。'],
-  ])('shows persistent record start error %s with logs closed and clears it on retry', async (code, message) => {
-    vi.spyOn(api, 'fetchRecordStatus').mockResolvedValue({ active: false, recording: false })
-    vi.spyOn(api, 'putConfig').mockResolvedValue(structuredClone(defaultConfig))
-    const create = vi.spyOn(api, 'createSession').mockRejectedValue(
-      new Error(formatApiErrorMessage(409, { detail: { code, message: 'backend reason' } })),
-    )
-    useTelemetryStore.setState({ logPanelOpen: false })
-    render(<EpisodeControlPanel onStartSession={() => useTelemetryStore.getState().startRecordSession('existing', 'task')} />)
-    expect(screen.getByRole('button', { name: '开始采集会话' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: '右臂' }))
-    fireEvent.click(screen.getByRole('button', { name: '开始采集会话' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(message)
-    expect(useTelemetryStore.getState().recording).toBe(false)
-    expect(useTelemetryStore.getState().recordSession.phase).toBe('idle')
-    expect(screen.getByRole('button', { name: '开始采集会话' })).toBeEnabled()
-    create.mockResolvedValue({ ok: true })
-    fireEvent.click(screen.getByRole('button', { name: '开始采集会话' }))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    await waitFor(() => expect(useTelemetryStore.getState().recordSession.phase).toBe('recording'))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('starts the UI record timer only after the backend creates the session', async () => {
@@ -900,113 +649,6 @@ describe('AppStation M0 frontend', () => {
     expect(Date.now() - (session.phaseStartedAt ?? 0)).toBeGreaterThanOrEqual(550)
   })
 
-  it('keeps the recording progress bar visible when backend status omits the total duration', async () => {
-    useTelemetryStore.setState((state) => ({
-      recording: true,
-      recordSession: {
-        ...state.recordSession,
-        phase: 'recording',
-        phaseStartedAt: Date.now() - 5000,
-        episodeTimeS: 20,
-        recorderElapsedS: 5,
-        recorderTotalS: -1,
-      },
-    }))
-
-    render(<EpisodeControlPanel onStartSession={vi.fn()} />)
-
-    expect(
-      screen.getAllByRole('progressbar').some((bar) => bar.getAttribute('aria-valuenow') === '25'),
-    ).toBe(true)
-  })
-
-  it('blocks record precheck until selected Omega.7 hands are ready', async () => {
-    window.history.pushState({}, '', '/record')
-    useTelemetryStore.setState((state) => ({
-      telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-      config: { ...state.config, force: { ...state.config.force, source: 'nidaq' } },
-      diagnostics: state.diagnostics.map((item) =>
-        item.key === 'omega7' || item.key === 'gripper' ? { ...item, status: 'error' } : item,
-      ),
-    }))
-
-    await renderApp()
-    fireEvent.click(screen.getByRole('checkbox', { name: '左臂' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '右臂' }))
-    fireEvent.click(document.querySelector<HTMLButtonElement>('.record-action-stack button')!)
-
-    const confirmButton = screen.getByRole('button', { name: '确认开始' })
-    expect(confirmButton).toBeDisabled()
-    act(() => useTelemetryStore.setState((state) => ({ recordSession: { ...state.recordSession, resetReturnedSides: ['left', 'right'] } })))
-    const precheckDoneCheckbox = screen.getByRole('checkbox', { name: '已完成' })
-    fireEvent.click(precheckDoneCheckbox)
-    await new Promise((resolve) => window.setTimeout(resolve, 0))
-    expect(confirmButton).toBeDisabled()
-
-    act(() => {
-      useTelemetryStore.getState().stopMock()
-      useTelemetryStore.setState((state) => ({
-        telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-        config: {
-          ...state.config,
-          teleop: { ...state.config.teleop, leftConnected: true, rightConnected: true },
-        },
-        frame: {
-          ...state.frame,
-          halOk: true,
-          wsOk: true,
-          cameras: state.frame.cameras.map((camera) => ({ ...camera, health: 'ok' as const })),
-          teleopHands: state.frame.teleopHands.map((hand) => ({
-            ...hand,
-            connected: true,
-            lastReadOk: true,
-            message: 'test fixture',
-          })),
-        },
-        diagnostics: state.diagnostics.map((item) =>
-          item.key === 'omega7' || item.key === 'gripper' ? { ...item, status: 'ok' } : item,
-        ),
-      }))
-    })
-
-    await waitFor(() => expect(confirmButton).not.toBeDisabled())
-  })
-
-  it('blocks record precheck until both Omega.7 logical hands are connected', async () => {
-    window.history.pushState({}, '', '/record')
-    useTelemetryStore.setState((state) => ({
-      telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-      config: {
-        ...state.config,
-        teleop: { ...state.config.teleop, leftConnected: false, rightConnected: false },
-      },
-      frame: {
-        ...state.frame,
-        teleopHands: state.frame.teleopHands.map((hand) => ({
-          ...hand,
-          connected: false,
-          lastReadOk: false,
-          message: 'logical teleop hand disconnected',
-        })),
-      },
-      diagnostics: state.diagnostics.map((item) =>
-        item.key === 'omega7' || item.key === 'gripper' ? { ...item, status: 'ok' } : item,
-      ),
-    }))
-
-    await renderApp()
-    fireEvent.click(screen.getByRole('checkbox', { name: '左臂' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '右臂' }))
-    fireEvent.click(document.querySelector<HTMLButtonElement>('.record-action-stack button')!)
-
-    const confirmButton = screen.getByRole('button', { name: '确认开始' })
-    const precheckDoneCheckbox = screen.getAllByRole('checkbox').at(-1)!
-    fireEvent.click(precheckDoneCheckbox)
-    await new Promise((resolve) => window.setTimeout(resolve, 500))
-
-    expect(confirmButton).toBeDisabled()
-  })
-
   it.each(['recording', 'saving'])('keeps the quality report visible when finish is pressed during %s, then finishes after acceptance', async (phase) => {
     useTelemetryStore.setState((state) => ({
       recording: true,
@@ -1219,37 +861,6 @@ describe('AppStation M0 frontend', () => {
 
     expect(useTelemetryStore.getState().recordSession.phase).toBe('saving')
     expect(useTelemetryStore.getState().recordSession.latestQualityReport).toBeNull()
-  })
-
-  it('keeps a confirmed right slave origin when accepting the quality report', async () => {
-    const returnOriginSpy = vi.spyOn(api, 'returnMotionOriginSide').mockResolvedValue({ ok: true })
-    useTelemetryStore.setState((state) => ({
-      recording: true,
-      recordSession: {
-        ...state.recordSession,
-        phase: 'recording',
-        recorderFrameCount: 30,
-        recorderElapsedS: 1,
-        participation: { version: 'appstation.participation.v1', arms: ['right'], grippers: ['right'] },
-      },
-      frame: {
-        ...state.frame,
-        motionEnabled: { ...state.frame.motionEnabled, left: true },
-        motionAxisEnabled: { ...state.frame.motionAxisEnabled, left: [true, true, true, true, true, true] },
-      },
-    }))
-
-    act(() => useTelemetryStore.getState().saveRecordEpisode())
-    await waitFor(() => expect(useTelemetryStore.getState().recordSession.phase).toBe('reviewing'))
-    await act(async () => useTelemetryStore.getState().returnRecordMotionOrigin('left'))
-    expect(returnOriginSpy).toHaveBeenCalledWith('left')
-    expect(useTelemetryStore.getState().recordSession.resetReady).toBe(true)
-
-    act(() => useTelemetryStore.getState().acceptRecordQualityReport())
-    expect(useTelemetryStore.getState().recordSession.phase).toBe('resetting')
-    expect(useTelemetryStore.getState().recordSession.resetReady).toBe(true)
-    render(<EpisodeControlPanel onStartSession={() => undefined} />)
-    expect(screen.getByRole('button', { name: '跳过复位，立即开始' })).not.toBeDisabled()
   })
 
   it('does not skip reset from a repeated Space shortcut after saving', async () => {

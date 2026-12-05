@@ -1320,3 +1320,17 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - `api/index.ts`：新增 `datasetBase = nativeBase`；列表、episode 详情、重命名、复核保存、统计、划分、清洗、删除、episode 改名 / 改状态 / 删除都改走 8080。帧图片 URL 也用 datasetBase。
 - 新后端没有的三项置灰并加说明：新建数据集（新平台由录制页切换数据集时新建）、Hub 上传（连带开关、弹窗代码删掉）、按 episode 真机回放（DatasetReplayPanel 删除，提示改用“设置 → 运动控制 → 动作记忆”）。
 - 删用例：Hub 上传 1 个、DatasetReplayPanel 全部；新增 `DatasetView.native.test.tsx` 2 个。vitest 463 passed，lint 通过。
+
+### [2026-12-05] `[Opus 5.5]` Round 32：B-35 五-E 第 4b 步——录制页改为跟随 safety_supervisor + 录制节点
+
+- 发现：旧录制页的会话接口（/record/session/*、/record/episode/*）兼容层从未实现，录制页按钮实际不可用。
+- **`NativeRecordPanel`**（替换 EpisodeControlPanel）：
+  - 数据集：名称 + 任务描述 → `/api/recorder/dataset`（不存在则新建；录制中 / 待保存时禁止切换）；显示是否已打开、已存条数 / 帧数、根目录。
+  - 流程条：就绪 → 已使能 → 遥操作中 → 录制中 → 待保存。
+  - 推进按钮随状态变化：使能（两臂）→ 开始遥操作 → 开始录制（录制节点未打开数据集时禁用）→ 停止录制 → 保存本条；急停锁存时为“复位确认”。另有丢弃本条（确认）、结束遥操作、急停。
+  - 本条实时统计：帧数、时长、实测帧率（目标 30）、对齐异常（%）、力超阈帧；帧率 < 90%、对齐异常 > 20%（与数据集“清洗”规则一致）、有力超阈帧时给提醒。
+  - 快捷键：空格 / → 推进，← 丢弃，Esc 结束遥操作（只点当前可用的按钮，沿用按钮自身门控与确认）；去掉旧的 1/2/3 档位、Ctrl 离合、R 回原点（这些在 PICO 手柄上）。
+- 侧栏：`RecordNodesCard`（节点在线摘要，`nodeRows` 移到 nativeStatus.ts 与设置页共用）；录制历史卡改用录制节点的当前数据集，每存一条刷新。
+- 下线：EpisodeControlPanel、PreCheckModal（Omega.7 预检）、QualityReportModal（旧质检弹窗；新平台质检结论写在保存消息与数据集页）、KalmanFilterCard、HardwareStatusCard，连同用例。
+- 模拟站端到端：设数据集 → 使能 → 开始遥操作 → 开始录制（29.8 fps）→ 停止（PENDING）→ 保存 episode_000000（144 帧）→ 数据集页 8080 读到该条，三路视频、轨迹、力曲线都能看。
+- vitest 433 passed（新增 `RecordPage.native.test.tsx` 4 个），lint 通过。
