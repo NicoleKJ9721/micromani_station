@@ -440,3 +440,12 @@ def test_dataset_routes(tmp_path):
     assert client.get("/api/datasets/ds1/frame_image", params={"episode_id": "episode_000001", "camera": "global"}).status_code == 404
     assert client.delete("/api/datasets/ds1").json()["ok"]
     assert client.get("/api/datasets").json()["data"]["datasets"] == []
+
+
+def test_spa_deep_links_fall_back_to_index(rig):
+    client, _, _ = rig
+    for path in ("/", "/settings", "/record", "/dataset/abc"):            # 前端路由：直接打开 / 刷新
+        r = client.get(path)
+        assert r.status_code == 200 and "界面" in r.text, path
+    assert client.get("/assets/missing.js").status_code == 404           # 缺失资源不冒充 HTML
+    assert client.get("/api/does-not-exist").status_code == 404

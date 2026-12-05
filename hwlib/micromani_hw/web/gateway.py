@@ -57,7 +57,7 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from micromani_hw.web.spa import SpaStaticFiles
 from pydantic import BaseModel, Field
 
 from micromani_hw.camera.ring import RingReader, open_reader, ring_path
@@ -1006,5 +1006,5 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
             pass
 
     if static_dir is not None and (static_dir / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="web")
+        app.mount("/", SpaStaticFiles(directory=str(static_dir), html=True), name="web")   # 前端路由深链接回 index.html
     return app

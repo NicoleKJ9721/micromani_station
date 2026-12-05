@@ -25,7 +25,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from micromani_hw.web.spa import SpaStaticFiles
 
 from micromani_hw.runtime.manual import manual_config
 from micromani_hw.web import compat_defaults
@@ -646,5 +646,5 @@ def create_compat_app(backend: Any, station: Any, web_cfg: dict[str, Any], event
                             status_code=501)
 
     if static_dir is not None and (static_dir / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="web")
+        app.mount("/", SpaStaticFiles(directory=str(static_dir), html=True), name="web")   # 前端路由深链接回 index.html
     return app
