@@ -13,7 +13,6 @@ import { initialControlLease } from './stores/controlLease'
 import { chartHistoryIntervalMs, uiFrameIntervalMs, useTelemetryStore } from './stores/telemetry'
 import type { TelemetryFrame } from './types'
 import { initialControlSafety } from './utils/controlSafety'
-import { DatasetView } from './views/DatasetView'
 
 const initialFrame = structuredClone(useTelemetryStore.getState().frame)
 
@@ -1291,33 +1290,6 @@ describe('AppStation M0 frontend', () => {
     expect(screen.getByText('左力传感器实时曲线')).toBeInTheDocument()
     expect(screen.getByText('右力传感器实时曲线')).toBeInTheDocument()
   })
-
-  it('submits transient Hugging Face upload settings from the dataset page', async () => {
-    const hubToggleSpy = vi.spyOn(api, 'updateDatasetHubApi').mockResolvedValue({ ok: true, data: { pushToHub: true }, ts: Date.now() })
-    const pushSpy = vi.spyOn(api, 'pushDatasetApi').mockResolvedValue({ ok: true, data: { queued: true, jobId: 'job-1' }, ts: Date.now() })
-
-    useTelemetryStore.setState({ config: structuredClone(defaultConfig) })
-    render(<DatasetView />)
-    fireEvent.click(screen.getByRole('button', { name: /Hub 上传/ }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Hub 上传开关' }))
-    fireEvent.change(screen.getByPlaceholderText('org/dataset-name'), { target: { value: 'lab/micro_assembly_v1' } })
-    fireEvent.change(screen.getByLabelText('Local path'), { target: { value: 'E:\\data group\\micro_assembly_v1' } })
-    fireEvent.change(screen.getByPlaceholderText('hf_xxx'), { target: { value: 'hf_transient_secret' } })
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Private' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Dry-run' }))
-    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
-
-    await waitFor(() => expect(hubToggleSpy).toHaveBeenCalledWith(true))
-    await waitFor(() => expect(pushSpy).toHaveBeenCalledWith('micro_assembly_v1', {
-      repoId: 'lab/micro_assembly_v1',
-      localPath: 'E:\\data group\\micro_assembly_v1',
-      token: 'hf_transient_secret',
-      private: true,
-      dryRun: false,
-    }))
-    expect(await screen.findByText('Hub upload queued')).toBeInTheDocument()
-    expect(screen.queryByDisplayValue('hf_transient_secret')).not.toBeInTheDocument()
-  }, 30000)
 
   it('opens focused hardware settings from dashboard module buttons', async () => {
     await renderApp()

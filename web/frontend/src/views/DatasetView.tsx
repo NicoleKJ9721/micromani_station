@@ -21,19 +21,15 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { axisHues } from '../data'
 import { CameraPreview } from '../components/CameraPreview'
-import { DatasetReplayPanel } from '../components/DatasetReplayPanel'
 import {
-  apiBase,
-  createDatasetApi,
+  datasetBase,
   deleteDatasetApi,
   deleteDatasetEpisodeApi,
   fetchDatasetEpisodeApi,
   fetchDatasets,
   mockMode,
-  pushDatasetApi,
   renameDatasetApi,
   saveDatasetReviewApi,
-  updateDatasetHubApi,
   updateDatasetEpisodeApi,
   type DatasetApi,
   type DatasetCameraResolutionApi,
@@ -342,7 +338,7 @@ function DatasetVideoPane({
   const markerY = 10 + Math.cos(progress * Math.PI * 2 + camera.model.length) * 14
   const sample = currentSample(episode, frameIndex)
   const imagePath = sample.images?.[camera.key]
-  const imageUrl = imagePath && imagePath.startsWith('/api/') ? `${apiBase}${imagePath}` : imagePath
+  const imageUrl = imagePath && imagePath.startsWith('/api/') ? `${datasetBase}${imagePath}` : imagePath
 
   return (
     <article className={`dataset-video-pane dataset-video-${camera.key}`}>
@@ -486,7 +482,6 @@ function applyEpisodeOverrides(datasetId: string, episode: ReviewEpisode, nameOv
  */
 export function DatasetView() {
   const recordSession = useTelemetryStore((state) => state.recordSession)
-  const config = useTelemetryStore((state) => state.config)
   // 复核页只读相机健康，不订整帧，避免 15Hz 关节刷新拖垮长页面。
   const liveCameras = useFrameField((frame) => frame.cameras, camerasEqual)
   const [selectedDatasetId, setSelectedDatasetId] = useState('micro_assembly_v1')
@@ -508,15 +503,6 @@ export function DatasetView() {
   const [mutationPending, setMutationPending] = useState(false)
   const mutationPendingRef = useRef(false)
   const mountedRef = useRef(false)
-  const [hubUploadOpen, setHubUploadOpen] = useState(false)
-  const [hubPushToHub, setHubPushToHub] = useState(Boolean(config.storage.pushToHub))
-  const [hubRepoId, setHubRepoId] = useState('')
-  const [hubLocalPath, setHubLocalPath] = useState('')
-  const [hubToken, setHubToken] = useState('')
-  const [hubPrivate, setHubPrivate] = useState(false)
-  const [hubDryRun, setHubDryRun] = useState(true)
-  const [hubUploading, setHubUploading] = useState(false)
-  const [hubMessage, setHubMessage] = useState('')
   const episodeDetailRequestedKeysRef = useRef(new Set<string>())
 
   useEffect(() => {
@@ -624,7 +610,7 @@ export function DatasetView() {
 
   const imageUrlsAt = (frame: number) => selectedEpisode ? selectedCameras.map((camera) => {
     const path = currentSample(selectedEpisode, frame).images?.[camera.key]
-    return path?.startsWith('/api/') ? `${apiBase}${path}` : path
+    return path?.startsWith('/api/') ? `${datasetBase}${path}` : path
   }) : []
   const previewUrls = imageUrlsAt(frameIndex)
   const requestedUrls = imageUrlsAt(requestedFrame)
@@ -736,61 +722,9 @@ const chooseDataset = (datasetId: string) => {
     })
   }
 
-  const createDataset = () => {
-    const name = `dataset_${Date.now()}`
-    void runMutation(() => createDatasetApi(name))
-  }
-
   const saveReview = () => {
     if (!selectedDataset || mockMode) return
     void runMutation(() => saveDatasetReviewApi(selectedDataset.id))
-  }
-
-    /** 调用数据集后端接口并同步界面状态。 */
-const openHubUpload = () => {
-  if (!selectedDataset) return
-  setHubMessage('')
-  setHubRepoId((current) => current || selectedDataset.id)
-  setHubLocalPath(selectedDataset.root ?? '')
-  setHubUploadOpen(true)
-}
-
-  const updateHubSwitch = (enabled: boolean) => {
-    const previous = hubPushToHub
-    setHubPushToHub(enabled)
-    setHubMessage('')
-    void updateDatasetHubApi(enabled)
-      .then((response) => {
-        const data = (response as { data?: { pushToHub?: boolean } }).data
-        if (typeof data?.pushToHub === 'boolean') setHubPushToHub(data.pushToHub)
-      })
-      .catch((error) => {
-        setHubPushToHub(previous)
-        setBackendLoadError(String(error))
-      })
-  }
-
-  const uploadToHub = () => {
-    if (!selectedDataset) return
-    const transientToken = hubToken.trim()
-    setHubToken('')
-    setHubUploading(true)
-    setHubMessage('')
-    void pushDatasetApi(selectedDataset.id, {
-      repoId: hubRepoId.trim(),
-      localPath: hubLocalPath.trim() || undefined,
-      token: transientToken,
-      private: hubPrivate,
-      dryRun: hubDryRun,
-    })
-      .then((response) => {
-        const data = (response as { data?: { queued?: boolean } }).data
-        setHubUploadOpen(false)
-        setHubMessage(hubDryRun ? 'Hub dry-run complete' : data?.queued ? 'Hub upload queued' : 'Hub upload complete')
-        setRefreshToken((value) => value + 1)
-      })
-      .catch((error) => setBackendLoadError(String(error)))
-      .finally(() => setHubUploading(false))
   }
 
   return (
@@ -802,10 +736,12 @@ const openHubUpload = () => {
         </div>
         <UiSpace wrap>
           {!mockMode && <UiTag tone={backendLoadError ? 'error' : 'processing'}>{backendLoadError ? '后端数据异常' : '后端数据'}</UiTag>}
-          <UiButton variant="primary" icon={<Database size={16} />} onClick={createDataset} disabled={mutationPending}>新建数据集</UiButton>
-          {hubMessage && <UiTag tone="success">{hubMessage}</UiTag>}
-          <UiTag tone={hubPushToHub ? 'success' : 'muted'}>{hubPushToHub ? 'Hub enabled' : 'Hub disabled'}</UiTag>
-          <UiButton icon={<Upload size={16} />} onClick={openHubUpload} disabled={!selectedDataset}>Hub 上传</UiButton>
+          <span title="新平台的数据集由录制页创建（录制节点切换数据集时自动新建）">
+            <UiButton variant="primary" icon={<Database size={16} />} disabled>新建数据集</UiButton>
+          </span>
+          <span title="新平台后端暂无 Hugging Face Hub 上传">
+            <UiButton icon={<Upload size={16} />} disabled>Hub 上传</UiButton>
+          </span>
           <UiButton icon={<Save size={16} />} onClick={saveReview} disabled={!selectedDataset || mutationPending}>保存审核结果</UiButton>
         </UiSpace>
       </section>
@@ -1003,7 +939,9 @@ const openHubUpload = () => {
                 </div>
               </section>
 
-              <DatasetReplayPanel key={`${selectedDataset.id}/${selectedEpisode.id}`} datasetId={selectedDataset.id} episodeId={selectedEpisode.id} recordedParticipation={selectedEpisode.participation} />
+              <section className="panel-surface dataset-replay dataset-replay-unavailable" aria-label="示教数据真机回放测试">
+                <UiText secondary>真机回放：新平台后端暂不支持按 episode 回放；手动动作的记录与回放见“设置 → 运动控制 → 动作记忆”。</UiText>
+              </section>
               <section className="panel-surface checklist-grid">
                 {[
                   selectedEpisode.warnings.length === 0 ? '视频文件完整' : selectedEpisode.warnings[0],
@@ -1023,78 +961,6 @@ const openHubUpload = () => {
         </main>
       </section>
 
-      {hubUploadOpen && (
-        <div className="ui-modal-mask" role="presentation" onClick={() => { setHubToken(''); setHubUploadOpen(false) }}>
-          <div className="ui-modal" role="dialog" aria-label="Hugging Face Hub 上传" onClick={(event) => event.stopPropagation()}>
-            <header className="ui-modal-head"><strong>Hugging Face Hub 上传</strong></header>
-            <div className="ui-modal-body">
-              <label style={{ display: 'block', marginBottom: 10 }}>
-                <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 4 }}>上传开关</span>
-                <label className="ui-switch">
-                  <input
-                    aria-label="Hub 上传开关"
-                    type="checkbox"
-                    checked={hubPushToHub}
-                    onChange={(event) => updateHubSwitch(event.target.checked)}
-                  />
-                  <span />
-                </label>
-              </label>
-              <label style={{ display: 'block', marginBottom: 10 }}>
-                <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 4 }}>Repo ID</span>
-                <input
-                  className="ui-input"
-                  style={{ width: '100%' }}
-                  value={hubRepoId}
-                  placeholder="org/dataset-name"
-                  onChange={(event) => setHubRepoId(event.target.value)}
-                />
-              </label>
-              <label style={{ display: 'block', marginBottom: 10 }}>
-                <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 4 }}>Local path</span>
-                <input
-                  className="ui-input"
-                  style={{ width: '100%' }}
-                  aria-label="Local path"
-                  value={hubLocalPath}
-                  placeholder="E:\\data group\\text50"
-                  onChange={(event) => setHubLocalPath(event.target.value)}
-                />
-              </label>
-              <label style={{ display: 'block', marginBottom: 10 }}>
-                <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 4 }}>HF Token</span>
-                <input
-                  type="password"
-                  className="ui-input"
-                  style={{ width: '100%' }}
-                  value={hubToken}
-                  placeholder="hf_xxx"
-                  autoComplete="off"
-                  onChange={(event) => setHubToken(event.target.value)}
-                />
-              </label>
-              <UiSpace wrap>
-                <label className="ui-checkbox"><input type="checkbox" checked={hubPrivate} onChange={(event) => setHubPrivate(event.target.checked)} />Private</label>
-                <label className="ui-checkbox"><input type="checkbox" checked={hubDryRun} onChange={(event) => setHubDryRun(event.target.checked)} />Dry-run</label>
-              </UiSpace>
-              {!hubDryRun && !hubPushToHub && (
-                <UiTag tone="warning">关闭 Dry-run 前需要先打开 Hub 上传开关。</UiTag>
-              )}
-            </div>
-            <div className="ui-modal-actions">
-              <UiButton onClick={() => { setHubToken(''); setHubUploadOpen(false) }}>取消</UiButton>
-              <UiButton
-                variant="primary"
-                loading={hubUploading}
-                disabled={!hubRepoId.trim() || (!hubDryRun && !hubPushToHub)}
-                onClick={uploadToHub}
-              >
-                开始上传
-              </UiButton>
-            </div>
-          </div>
-        </div>
-      )}
 
       {renameTarget && (
         <div className="ui-modal-mask" role="presentation" onClick={() => { if (!mutationPending) setRenameTarget(null) }}>

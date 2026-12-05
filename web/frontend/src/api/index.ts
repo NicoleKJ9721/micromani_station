@@ -1,5 +1,5 @@
 import type { Participation } from '../types'
-import { nativeWsUrl } from './nativeWire'
+import { nativeBase, nativeWsUrl } from './nativeWire'
 /*
  * 阅读导航 02｜前端契约与状态
  * 职责：封装后端 HTTP 请求、错误信息、相机 URL 与页面生命周期命令。
@@ -699,6 +699,9 @@ export const finishSession = () => postCommand('/record/session/finish')
 /** 描述当前方法的功能边界。 */
 export const skipReset = () => postCommand('/record/reset/skip')
 
+/** 数据集浏览 / 复核走新平台网关（8080，B-32 接口形状同旧平台）；新建、导出、Hub 上传新后端没有，界面置灰。 */
+export const datasetBase = nativeBase
+
 /**
  * 读取本地数据集列表。
  *
@@ -709,7 +712,7 @@ export const skipReset = () => postCommand('/record/reset/skip')
  */
 export async function fetchDatasets(): Promise<DatasetApi[]> {
   if (mockMode) return []
-  const response = await fetch(`${apiBase}/api/datasets`)
+  const response = await fetch(`${datasetBase}/api/datasets`)
   if (!response.ok) throw new Error(`datasets fetch failed: ${response.status}`)
   const payload = await response.json() as { data?: { datasets?: DatasetApi[] } }
   return payload.data?.datasets ?? []
@@ -728,7 +731,7 @@ export async function fetchDatasets(): Promise<DatasetApi[]> {
  */
 export async function fetchDatasetEpisodeApi(datasetId: string, episodeId: string): Promise<DatasetEpisodeApi | null> {
   if (mockMode) return null
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`)
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`)
   if (!response.ok) throw new Error(`episode fetch failed: ${response.status}`)
   const payload = await response.json() as { data?: { episode?: DatasetEpisodeApi } }
   return payload.data?.episode ?? null
@@ -747,7 +750,7 @@ export async function createDatasetApi(name: string) {
 /** 描述当前方法的功能边界。 */
 export async function renameDatasetApi(datasetId: string, name: string) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}`, {
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
@@ -758,7 +761,7 @@ export async function renameDatasetApi(datasetId: string, name: string) {
 /** 描述当前方法的功能边界。 */
 export async function saveDatasetReviewApi(datasetId: string) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/review/save`, { method: 'POST' })
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/review/save`, { method: 'POST' })
   if (!response.ok) throw new Error(`dataset review save failed: ${response.status}`)
   return response.json() as Promise<unknown>
 }
@@ -783,14 +786,14 @@ export async function updateDatasetHubApi(pushToHub: boolean) {
 /** 从后端读取对应数据。 */
 export async function fetchDatasetStatsApi(datasetId: string) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/stats`)
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/stats`)
   if (!response.ok) throw new Error(`dataset stats failed: ${response.status}`)
   return response.json() as Promise<unknown>
 }
 /** 描述当前方法的功能边界。 */
 export async function splitDatasetApi(datasetId: string, ratios: { train: number; val: number; test: number }) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/split`, {
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/split`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ratios }),
@@ -801,7 +804,7 @@ export async function splitDatasetApi(datasetId: string, ratios: { train: number
 /** 描述当前方法的功能边界。 */
 export async function cleanDatasetApi(datasetId: string, apply = false) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/clean`, {
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/clean`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ apply, minFrames: 2 }),
@@ -831,14 +834,14 @@ export async function pushDatasetApi(datasetId: string, request: DatasetHubUploa
 /** 删除对应数据并同步界面状态。 */
 export async function deleteDatasetApi(datasetId: string) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}`, { method: 'DELETE' })
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}`, { method: 'DELETE' })
   if (!response.ok) throw new Error(`dataset delete failed: ${response.status}`)
   return response.json() as Promise<unknown>
 }
 /** 描述当前方法的功能边界。 */
 export async function updateDatasetEpisodeApi(datasetId: string, episodeId: string, patch: { name?: string; status?: DatasetEpisodeStatusApi }) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`, {
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -849,7 +852,7 @@ export async function updateDatasetEpisodeApi(datasetId: string, episodeId: stri
 /** 删除对应数据并同步界面状态。 */
 export async function deleteDatasetEpisodeApi(datasetId: string, episodeId: string) {
   if (mockMode) return { ok: true, data: {}, ts: Date.now() }
-  const response = await fetch(`${apiBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`, { method: 'DELETE' })
+  const response = await fetch(`${datasetBase}/api/datasets/${encodeURIComponent(datasetId)}/episodes/${encodeURIComponent(episodeId)}`, { method: 'DELETE' })
   if (!response.ok) throw new Error(`episode delete failed: ${response.status}`)
   return response.json() as Promise<unknown>
 }

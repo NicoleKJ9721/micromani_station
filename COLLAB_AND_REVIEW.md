@@ -1313,3 +1313,10 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - SettingsView 壳层：hash → Tab 改为查表；任意 hash 自动滚动到对应面板；去掉 ActionCompareModal 与旧 config 依赖。仪表盘各卡片 / 芯片的跳转改指向新面板 id（nodes、teleop-pico、motion-left、force-left、force-grippers）。
 - 删旧用例 5 个（App.test 4、SettingsView.cameraIdentification 1）；hash 路由用例改为 6 个 Tab 各一例；新增 `SettingsView.vision.test.tsx` 3 个。vitest 488 passed，lint 通过。
 - 至此设置页五个 Tab 都改为新平台原生接口。下一步：第 4 步录制 / 数据集页，第 5 步删兼容层与旧组件。
+
+### [2026-12-05] `[Opus 5.5]` Round 31：B-35 五-E 第 4a 步——数据集页改走 8080
+
+- 发现：数据集页一直请求 18082，而兼容层没有数据集接口，所以页面读不到数据。原生网关的 `/api/datasets*`（B-32）当初就是按旧前端形状做的。
+- `api/index.ts`：新增 `datasetBase = nativeBase`；列表、episode 详情、重命名、复核保存、统计、划分、清洗、删除、episode 改名 / 改状态 / 删除都改走 8080。帧图片 URL 也用 datasetBase。
+- 新后端没有的三项置灰并加说明：新建数据集（新平台由录制页切换数据集时新建）、Hub 上传（连带开关、弹窗代码删掉）、按 episode 真机回放（DatasetReplayPanel 删除，提示改用“设置 → 运动控制 → 动作记忆”）。
+- 删用例：Hub 上传 1 个、DatasetReplayPanel 全部；新增 `DatasetView.native.test.tsx` 2 个。vitest 463 passed，lint 通过。
