@@ -6064,3 +6064,29 @@ select {
   border: 1px solid var(--color-border, #d1d5db);
   border-radius: 4px;
 }
+
+.native-force-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.native-force-grid > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 6px;
+}
+
+.native-force-grid b {
+  font-variant-numeric: tabular-nums;
+}
+
+.native-fault-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--color-warning, #d97706);
+  font-size: 12px;
+}

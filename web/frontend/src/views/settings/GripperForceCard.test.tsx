@@ -85,21 +85,6 @@ describe('Jodell 夹爪力感知卡', () => {
   })
 })
 
-describe('设置页接入', () => {
-  it('#force-gripper-left 进入力传感器页并显示夹爪力感知卡', async () => {
-    const { act } = await import('@testing-library/react')
-    const { MemoryRouter } = await import('react-router-dom')
-    const { SettingsView } = await import('../SettingsView')
-    render(<MemoryRouter initialEntries={['/settings#force-gripper-left']}><SettingsView /></MemoryRouter>)
-    await act(async () => { await Promise.resolve() })
-    expect(document.getElementById('force-gripper-left')).not.toBeNull()
-    expect(document.getElementById('force-gripper-right')).not.toBeNull()
-    expect(screen.getByText('夹爪力感知')).toBeInTheDocument()
-    expect(document.getElementById('force-gripper-left')).toBeVisible()
-    expect(document.getElementById('force-gripper-right')).toBeVisible()
-  })
-})
-
 it('COM9 官方采集与 COM8 的 HAL 电流同时显示，各自标注单位与端口', () => {
   const capture = { port: 'COM9', slaveId: 9, file: 'EPG.csv', sampledAt: Date.now(), live: true,
     samples: [['16:36:59.975', 242, 116, 0] as [string, number, number, number]] }

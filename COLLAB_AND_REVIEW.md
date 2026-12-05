@@ -1271,3 +1271,12 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
   - `Mc600ParamsCard`（左右各一）：读取全部轴参数；常用参数（高 / 低 / 回零速度、加速度、手动距离、反向间隙、补偿、软限位）可改，只提交改过的项（按物理轴），可选写 ROM；当量 / 信号电平只读。
   - `useNativeAction`：执行中禁用按钮、显示结果（✓ / ✗ + 后端原因）、写日志面板。
 - 旧的 ManualControlPanel / MotionCard（Card 号、脉冲原点、每侧使能）不再挂载（文件第 5 步清理）；对应旧用例 26 个删除，新增 `SettingsView.motion.test.tsx` 7 个（侧别映射、µm→mm、速度档、未使能禁用、未启用轴、定位 / 回零掩码、工作原点显示与拒绝原因、夹爪力 %、动作回放、MC600 只写改动项）。vitest 518 passed。
+
+### [2026-12-05] `[Opus 5.5]` Round 27：深链接修复 + B-35 五-E 第 3b 步——“安全与力觉”Tab
+
+- **修复（44d6e3e）**：前端用浏览器路由，直接打开或刷新 `/settings` 等地址时网关返回 404 JSON。新增 `web/spa.py`（`SpaStaticFiles`：非 /api、无扩展名的路径回 index.html；缺失的资源仍 404），8080 与 18082 都用；test_gateway 加用例。pytest 267 passed。
+- **安全与力觉 Tab**（`views/settings/native/NativeSafetyCards.tsx`）：
+  - `NativeSafetyCard`：safety_supervisor 状态、告警列表、急停来源；急停 / 复位确认（只在锁存时可点）/ 使能（两臂，只在就绪时）/ 退出使能；显示力提醒阈值（N、N·m）与跟随误差限值（µm、°）。
+  - `NativeForceCard`（左右）：端口、采样率、是否去皮；六通道实时值（mN → N / N·m）；去皮；最近 2/5/10/30 s 统计（均值、标准差、峰峰值）；导出最近 30 s CSV。
+  - `NativeGripperCard`（左右）：端口 / 站号、初始化 / 使能 / 断使能锁存、夹持状态、温度与降力 / 过热、错误；初始化 / 使能 / 断使能 / 清错。
+- 删掉旧的 SafetyCard（旧阈值表单）、ForceSensorCard（Nano-17 / NI-DAQ / 方向标定）、GripperForceCard（Jodell 抓取）的挂载与对应旧用例 14 个；新增 `SettingsView.force.test.tsx` 3 个。vitest 507 passed。

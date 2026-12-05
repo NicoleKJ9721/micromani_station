@@ -24,22 +24,18 @@ import {
   type RobotSide,
 } from '../data'
 import { numberArrayEqual, teleopHandFrameEqual, teleopHandFrameSlice, useFrameField } from '../stores/frameSelectors'
-import { reportedForceDanger } from '../forceDisplay'
 import { normalizeConfig, queueSettingsWrite, useTelemetryStore } from '../stores/telemetry'
 import { canAcknowledgeControlSafety } from '../utils/controlSafety'
 import { GripperCard } from './settings/GripperCards'
 import { NativeManualPanel } from './settings/native/NativeManualPanel'
+import { NativeForceCard, NativeGripperCard, NativeSafetyCard } from './settings/native/NativeSafetyCards'
 import { NativeMemoryCard } from './settings/native/NativeMemoryCard'
 import { Mc600ParamsCard } from './settings/native/Mc600ParamsCard'
 import { TeleopHandCard } from './settings/TeleopHandCard'
 import { MicroscopeCameraCard } from './settings/MicroscopeCameraCard'
 import { CameraCard } from './settings/CameraCard'
 import { WristCameraIdentification } from '../components/WristCameraIdentification'
-import { ForceSensorCard } from './settings/ForceSensorCard'
-import { GripperForceCard } from './settings/GripperForceCard'
-import { useJodellCapture } from './settings/useJodellCapture'
 import { HalCard } from './settings/HalCard'
-import { SafetyCard } from './settings/SafetyCard'
 import { PicoVisionCard } from './settings/PicoVisionCard'
 import { StorageCard } from './settings/StorageCard'
 import { ParameterSnapshotMenu } from './settings/ParameterSnapshotMenu'
@@ -108,14 +104,8 @@ export function SettingsView() {
   const activeTab = tabSelection.focusHash === focusHash ? tabSelection.tab : tabForHardwareHash(focusHash)
   if (tabSelection.focusHash !== focusHash) setTabSelection({ focusHash, tab: activeTab })
   const config = useTelemetryStore((state) => state.config)
-  const dangerIndex = useTelemetryStore((state) => activeTab === 'force' ? reportedForceDanger(state) : null)
-  const forceLeft = useFrameField((frame) => activeTab === 'force' ? frame.forceLeft : emptyValues, numberArrayEqual)
-  const forceRight = useFrameField((frame) => activeTab === 'force' ? frame.forceRight : emptyValues, numberArrayEqual)
   const gripperPositions = useFrameField((frame) => activeTab === 'motion' || activeTab === 'teleop' ? frame.gripperPositions : emptyValues, numberArrayEqual)
   const cameras = useTelemetryStore((state) => activeTab === 'vision' ? state.frame.cameras : emptyCameras)
-  const forceStatus = useTelemetryStore((state) => activeTab === 'force' ? state.frame.forceStatus : undefined)
-  const gripperStatus = useTelemetryStore((state) => activeTab === 'force' && state.telemetryLink.state === 'live' ? state.frame.gripperStatus : undefined)
-  const capture = useJodellCapture(activeTab === 'force' && !mockMode)
   useEffect(() => {
     if (activeTab === 'force' && focusHash.startsWith('force-gripper')) {
       document.getElementById(focusHash)?.scrollIntoView?.({ block: 'start' })
@@ -129,7 +119,6 @@ export function SettingsView() {
   const injectLog = useTelemetryStore((state) => state.sendBackendCommandLog)
   const setDangerOverride = useTelemetryStore((state) => state.setDangerOverride)
   const acknowledgeSafety = useTelemetryStore((state) => state.acknowledgeSafety)
-  const triggerEmergencyStop = useTelemetryStore((state) => state.triggerEmergencyStop)
   const issueManualGripperMove = useTelemetryStore((state) => state.issueManualGripperMove)
   const parameterSnapshots = useTelemetryStore((state) => state.parameterSnapshots)
   const saveParameterSnapshot = useTelemetryStore((state) => state.saveParameterSnapshot)
@@ -265,56 +254,31 @@ export function SettingsView() {
 
       {activeTab === 'force' ? (
         <section className="hardware-settings-page">
-          <div className="module-group">
+          <div className="module-group" id="safety">
             <div className="module-group-head">
-              安全链路 / 急停 / 软限位
-              <small>danger_index {dangerIndex?.toFixed(2) ?? '不可用'}</small>
+              安全监督
+              <small>急停 · 复位确认 · 使能 · 阈值</small>
             </div>
-            <SafetyCard
-              config={config}
-              updateConfig={updateConfig}
-              focusHash={focusHash}
-              triggerEmergencyStop={triggerEmergencyStop}
-              acknowledgeSafety={acknowledgeSafety}
-            />
+            <NativeSafetyCard />
           </div>
-          <div className="module-group">
+          <div className="module-group" id="force-left">
             <div className="module-group-head">
               六维力
-              <small>Nano-17 / HKVL</small>
+              <small>HKVL-36A · 实时值 · 去皮 · 统计 · 导出</small>
             </div>
             <div className="hardware-settings-grid">
-              {sideOrder.map((side) => (
-                <ForceSensorCard
-                  key={side}
-                  side={side}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  values={hardwareSideForOperatorSide(side) === 'left' ? forceLeft : forceRight}
-                  forceStatus={forceStatus}
-                  injectLog={injectLog}
-                />
-              ))}
+              <NativeForceCard hw="hw_left" />
+              <NativeForceCard hw="hw_right" />
             </div>
           </div>
           <div className="module-group" id="force-grippers">
             <div className="module-group-head">
-              夹爪力感知
-              <small>Jodell EPG26-006 · 双侧实时 gCU（0–255）</small>
+              夹爪
+              <small>PGEA-2-10 · 状态 · 温度 · 初始化 / 使能 / 断使能 / 清错</small>
             </div>
-            <div className="hardware-settings-grid jodell-card-grid">
-              {sideOrder.map((side) => (
-                <GripperForceCard
-                  key={side}
-                  side={side}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  gripperStatus={gripperStatus}
-                  capture={capture}
-                />
-              ))}
+            <div className="hardware-settings-grid">
+              <NativeGripperCard hw="hw_left" />
+              <NativeGripperCard hw="hw_right" />
             </div>
           </div>
         </section>
