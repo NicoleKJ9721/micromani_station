@@ -4,23 +4,17 @@
  * 先看：SettingsView → settings/*Cards。
  */
 import { UiSpace, UiTabs, UiTag, UiText, UiTitle } from '../components/ui'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { ActionCompareModal } from '../components/ActionCompareModal'
-import {
-  hardwareSideForOperatorSide,
-  type RobotSide,
-} from '../data'
-import { numberArrayEqual, teleopHandFrameEqual, teleopHandFrameSlice, useFrameField } from '../stores/frameSelectors'
 import { useTelemetryStore } from '../stores/telemetry'
-import { GripperCard } from './settings/GripperCards'
 import { NativeManualPanel } from './settings/native/NativeManualPanel'
 import { NativeForceCard, NativeGripperCard, NativeSafetyCard } from './settings/native/NativeSafetyCards'
 import { NativeMemoryCard } from './settings/native/NativeMemoryCard'
 import { Mc600ParamsCard } from './settings/native/Mc600ParamsCard'
 import { NativeNodesCard } from './settings/native/NativeNodesCard'
+import { NativeTeleopCard } from './settings/native/NativeTeleopCard'
 import { NativeParamsCard, NativeSnapshotsCard } from './settings/native/NativeParams'
-import { TeleopHandCard } from './settings/TeleopHandCard'
 import { MicroscopeCameraCard } from './settings/MicroscopeCameraCard'
 import { CameraCard } from './settings/CameraCard'
 import { WristCameraIdentification } from '../components/WristCameraIdentification'
@@ -32,9 +26,7 @@ import type {
   TelemetryFrame,
 } from '../types'
 
-const sideOrder: RobotSide[] = ['left', 'right']
 const cameraOrder = ['global', 'wrist_left', 'wrist_right'] as const
-const emptyValues: number[] = []
 const emptyCameras: TelemetryFrame['cameras'] = []
 
 const hashLabels: Record<string, string> = {
@@ -54,16 +46,15 @@ const hashLabels: Record<string, string> = {
   'force-left': '左臂六维力',
   'force-right': '右臂六维力',
   'force-grippers': '双侧夹爪力感知',
-  'gripper-left': '左夹爪',
-  'gripper-right': '右夹爪',
-  'teleop-left': '左 Omega.7',
-  'teleop-right': '右 Omega.7',
+  'teleop-pico': 'PICO 4 遥操作',
+  'params-teleop': '遥操作映射参数',
+  'params-gripper': '夹爪驱动参数',
   manual: '手动控制',
 }
 
 function tabForHardwareHash(focusHash: string) {
   if (focusHash === 'manual' || focusHash === 'memory' || focusHash === 'params-motion' || focusHash.startsWith('motion-')) return 'motion'
-  if (focusHash.startsWith('gripper-') || focusHash.startsWith('teleop-')) return 'teleop'
+  if (focusHash.startsWith('teleop-') || focusHash === 'params-teleop' || focusHash === 'params-gripper') return 'teleop'
   if (focusHash === 'teleop' || focusHash.startsWith('camera-') || focusHash === 'pico' || focusHash.startsWith('pico-')) return 'vision'
   if (focusHash.startsWith('force-') || focusHash === 'safety' || focusHash === 'params-safety') return 'force'
   return 'system'
@@ -77,31 +68,16 @@ export function SettingsView() {
   const activeTab = tabSelection.focusHash === focusHash ? tabSelection.tab : tabForHardwareHash(focusHash)
   if (tabSelection.focusHash !== focusHash) setTabSelection({ focusHash, tab: activeTab })
   const config = useTelemetryStore((state) => state.config)
-  const gripperPositions = useFrameField((frame) => activeTab === 'motion' || activeTab === 'teleop' ? frame.gripperPositions : emptyValues, numberArrayEqual)
   const cameras = useTelemetryStore((state) => activeTab === 'vision' ? state.frame.cameras : emptyCameras)
   useEffect(() => {
     if (activeTab === 'force' && focusHash.startsWith('force-gripper')) {
       document.getElementById(focusHash)?.scrollIntoView?.({ block: 'start' })
     }
   }, [activeTab, focusHash])
-  const teleopFrame = useFrameField(
-    (frame) => activeTab === 'teleop' ? teleopHandFrameSlice(frame) : null,
-    (a, b) => a === b || (a !== null && b !== null && teleopHandFrameEqual(a, b)),
-  )
   const updateConfig = useTelemetryStore((state) => state.updateConfig)
   const injectLog = useTelemetryStore((state) => state.sendBackendCommandLog)
-  const issueManualGripperMove = useTelemetryStore((state) => state.issueManualGripperMove)
 
   const [pendingComparison, setPendingComparison] = useState<PendingComparison | null>(null)
-  const [pendingReturnOriginSide, setPendingReturnOriginSide] = useState<RobotSide | null>(null)
-  const returnOriginLock = useRef<RobotSide | null>(null)
-  // 锁保留在壳层，避免切换 Tab 后重新挂载的主手卡再次发送回原点请求。
-  const updatePendingReturnOriginSide = useCallback((side: RobotSide | null) => {
-    if (side !== null && returnOriginLock.current !== null) return false
-    returnOriginLock.current = side
-    setPendingReturnOriginSide(side)
-    return true
-  }, [])
 
   return (
     <div className="view-stack hardware-settings-view">
@@ -234,49 +210,28 @@ export function SettingsView() {
         </section>
       ) : null}
 
-      {activeTab === 'teleop' && teleopFrame ? (
+      {activeTab === 'teleop' ? (
         <section className="hardware-settings-page">
-          <div className="module-group">
+          <div className="module-group" id="teleop-pico">
             <div className="module-group-head">
-              Omega.7 主手
-              <small>SDK 连接 · 映射与力反馈</small>
+              PICO 4 遥操作
+              <small>手柄状态 · 离合 · 档位 · 开始 / 停止</small>
             </div>
-            <div className="hardware-settings-grid">
-              {sideOrder.map((side) => (
-                <TeleopHandCard
-                  key={side}
-                  side={side}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  frame={teleopFrame}
-                  injectLog={injectLog}
-                  pendingReturnOriginSide={pendingReturnOriginSide}
-                  setPendingReturnOriginSide={updatePendingReturnOriginSide}
-                />
-              ))}
-            </div>
+            <NativeTeleopCard />
           </div>
-          <div className="module-group">
+          <div className="module-group" id="params-teleop">
             <div className="module-group-head">
-              夹爪
-              <small>EPG006 串口 · Omega.7 夹爪映射</small>
+              映射参数
+              <small>档位增益 · 死区 · 限速 · 滤波 · 夹爪开合映射</small>
             </div>
-            <div className="hardware-settings-grid">
-              {sideOrder.map((side) => (
-                <GripperCard
-                  key={side}
-                  side={side}
-                  config={config}
-                  updateConfig={updateConfig}
-                  focusHash={focusHash}
-                  currentMm={gripperPositions[hardwareSideForOperatorSide(side) === 'left' ? 0 : 1] ?? -1}
-                  issueManualGripperMove={issueManualGripperMove}
-                  injectLog={injectLog}
-                  requestComparison={setPendingComparison}
-                />
-              ))}
+            <NativeParamsCard group="teleop" />
+          </div>
+          <div className="module-group" id="params-gripper">
+            <div className="module-group-head">
+              夹爪驱动参数
+              <small>PGEA 温度降额 · 看门狗</small>
             </div>
+            <NativeParamsCard group="gripper" />
           </div>
         </section>
       ) : null}

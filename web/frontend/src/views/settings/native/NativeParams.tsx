@@ -121,7 +121,7 @@ export function NativeParamsCard({ group, title }: { group: string; title?: stri
         </table>
         <UiSpace size={6} wrap>
           <UiButton variant="primary" disabled={pending.length === 0 || invalid.length > 0} loading={busy === 'save'} onClick={() => void save()}>
-            保存 {pending.length || ''} 项
+            {pending.length ? `保存 ${pending.length} 项` : '保存'}
           </UiButton>
           <UiButton disabled={pending.length === 0} onClick={() => setEdits({})}>放弃修改</UiButton>
           <UiButton disabled={overridden.length === 0} loading={busy === 'reset'} onClick={() => void reset(overridden)}>本组恢复出厂值</UiButton>

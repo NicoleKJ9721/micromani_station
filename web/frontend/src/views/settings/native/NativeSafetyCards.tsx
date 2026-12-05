@@ -124,7 +124,7 @@ export function NativeGripperCard({ hw }: { hw: HwSide }) {
         <table className="native-axis-table">
           <tbody>
             <tr><td>初始化 / 使能</td><td>{g?.initialized ? '已初始化' : '未初始化'} · {g?.disable_latched ? '断使能（锁存）' : g?.enabled ? '已使能' : '未使能'}</td></tr>
-            <tr><td>夹持状态</td><td>{gs !== null ? GRIP_STATE[gs] ?? gs : '—'}</td></tr>
+            <tr><td>夹持状态</td><td>{gs !== null ? GRIP_STATE[gs] ?? '未知（未初始化）' : '—'}</td></tr>
             <tr><td>温度</td><td>{num(g?.temperature_c) !== null ? `${num(g?.temperature_c)!.toFixed(0)} ℃` : '—'} · {th !== null ? THERMAL[th] ?? th : '—'}</td></tr>
             <tr><td>错误</td><td>{String(g?.error_text || '无')}</td></tr>
           </tbody>

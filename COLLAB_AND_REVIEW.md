@@ -1293,3 +1293,12 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
   - 安全与力觉 Tab 加 safety / force 两组；运动控制 Tab 加 motion / manual / arm 三组。teleop / gripper 两组随 3d 放到遥操作 Tab。
 - 3a 留下的 3 个 eslint 错误一并修掉（effect 里同步 setState、组件文件导出常量）；`npm run lint` 通过。
 - 删掉旧页头相关回归用例 6 个；新增 `SettingsView.system.test.tsx` 5 个。vitest 506 passed。
+
+### [2026-12-05] `[Opus 5.5]` Round 29：B-35 五-E 第 3d 步——设置页“遥操作”Tab
+
+- **遥操作 Tab**：去掉旧平台的 Omega.7 主手卡（TeleopHandCard）和 EPG006 夹爪卡（GripperCard），换成：
+  - `NativeTeleopCard`：PICO 4 连接与电量；按操作者手（左 / 右）显示控制的硬件臂、跟踪、握持 / 扳机、离合、旋转、夹爪对位、不跟随原因（teleop_mapper 的 blocker）；档位与映射频率；开始 / 停止遥操作（`/api/safety/start_teleop|stop_teleop`，按 safety 状态可点）。
+  - 映射参数（teleop 组：档位增益、死区、限速、回差、One Euro 滤波、摇杆速度、扳机 → 夹爪开合、夹持力）与夹爪驱动参数（gripper 组：降额 / 过热温度、看门狗），用通用参数卡。
+- SettingsView 壳层去掉主手回原点防重入锁、teleopFrame、gripperPositions 等旧状态。
+- 小修：PGEA 未初始化时 grip_state = 255 显示为“未知（未初始化）”；参数卡无改动时按钮显示“保存”。
+- 删掉 Omega.7 / EPG006 相关旧用例 21 个（App.test 15、SettingsView.gripper.test 2、regressions 4）；新增 `SettingsView.teleop.test.tsx` 3 个。vitest 488 passed，lint 通过。
