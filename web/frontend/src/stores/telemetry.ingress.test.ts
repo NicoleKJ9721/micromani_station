@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defaultConfig } from '../data'
 import type { TelemetryFrame } from '../types'
 
 let store: typeof import('./telemetry').useTelemetryStore
@@ -91,17 +90,4 @@ describe('共享遥测入口的故障隔离', () => {
     expect(store.getState().logs.at(-1)?.msg).toBe('正常消息')
   })
 
-  it.each(['disconnect', 'edit'] as const)('PICO 检测迟到响应不会覆盖更新后的配置：%s', async (interruption) => {
-    const original = store.getState().config
-    const pending = store.getState().autoConfigurePicoNetwork()
-    if (interruption === 'disconnect') store.getState().stopBackend()
-    const current = { ...original, storage: { ...original.storage, dataset: '新配置' } }
-    store.setState({ config: current })
-    requests.find(item => item.path === '/api/pico/network/auto-configure')!.resolve(new Response(JSON.stringify({
-      ok: true, data: { config: { ...defaultConfig, picoVision: { ...defaultConfig.picoVision, ip: '192.0.2.8' } }, network: { ifIndex: 1 } },
-    })))
-    await pending
-    expect(store.getState().config.storage).toBe(current.storage)
-    expect(store.getState().config.picoVision.ip).toBe(interruption === 'disconnect' ? current.picoVision.ip : '192.0.2.8')
-  })
 })

@@ -1,4 +1,3 @@
-import type { Participation } from '../types'
 /*
  * 阅读导航 02｜前端契约与状态
  * 职责：Zustand 全局状态中枢；处理配置保存队列、WebSocket、遥测节流、手动控制与录制状态。
@@ -8,70 +7,28 @@ import type { Participation } from '../types'
 import { create } from 'zustand'
 import { forceSampleReady, isForceVoltage } from '../forceDisplay'
 import {
-  installControlSessionProvider,
   acknowledgeSafety as acknowledgeSafetyApi,
-  autoConfigurePicoNetwork as autoConfigurePicoNetworkApi,
-  applyParameterSnapshotApi,
-  createParameterSnapshot as createParameterSnapshotApi,
-  createSession as createRecordSessionApi,
-  deleteParameterSnapshotApi,
-  discardEpisode as discardRecordEpisodeApi,
-  disableMotionSide,
   emergencyStop as emergencyStopApi,
-  enableMotionSide,
-  fetchConfig,
   fetchHardwareStatus,
-  fetchRecordStatus,
-  finishSession as finishRecordSessionApi,
-  gripperCommand as gripperCommandApi,
-  installControlCommandGuard,
-  installForceSelfCheckGuard,
-  manualAxisMove as manualAxisMoveApi,
   mockMode,
-  returnMotionOriginSide as returnMotionOriginSideApi,
-  saveEpisode as saveRecordEpisodeApi,
-  sendSettingsLogCommand,
-  setSpeedMode as setRecordSpeedModeApi,
   startAutoExecution,
-  skipReset as skipRecordResetApi,
   stopAutoExecution,
-  tareForceSensors as tareForceSensorsApi,
-  toggleClutch as toggleClutchApi,
-  putConfig,
-  type PicoNetworkInfo,
-  type RecordEpisodeSaveApi,
   type RecordStatusApi,
   wsUrl,
 } from '../api/index'
-import { defaultConfig, defaultDiagnostics, logChannels, operatorSideForHardwareSide, operatorSideLabel } from '../data'
+import { defaultConfig, logChannels } from '../data'
 import { telemetryStaleAfterMs } from '../hardwareStatus'
-import { manualAxisStepLimitFromPulse } from '../manualMotionLimits'
-import { manualMaxVelocity } from '../manualSpeed'
-import { motionSideReturnOriginReady } from '../motionReturnReady'
-import { initialGripperCommandProgress, type GripperCommandProgress } from '../gripperDisplay'
-import { createMotionCommandController, initialMotionCommand, type MotionCommands } from './motionCommands'
 import { isWireRecord, parseLogEntry, parseTelemetryFrame, wireFrameIsLatched } from './telemetryIngress'
-import { canAcknowledgeControlSafety, controlSafetyBlockReason, forceSelfCheckBlockReason, initialControlSafety, type ControlSafetyState } from '../utils/controlSafety'
+import { canAcknowledgeControlSafety, controlSafetyBlockReason, initialControlSafety, type ControlSafetyState } from '../utils/controlSafety'
 import { createControlLeaseSession, initialControlLease, type ControlLeaseState } from './controlLease'
 import { fetchNativeConfig, isNativeSnapshot, NativeWireTranslator, type NativeConfig, type NativeSnapshot } from '../api/nativeWire'
 import type {
   AppConfig,
-  ConnectionState,
   DiagnosticItem,
-  EpisodeRecord,
   LogEntry,
   LogLevel,
-  ManualControlAction,
-  ManualControlAxis,
   ManualControlState,
-  ManualGripperCommand,
-  ManualSpeedMode,
-  MotionCardSnapshotConfig,
-  ParameterSnapshot,
-  ParameterSnapshotScope,
   ProcessStatus,
-  QualityReport,
-  RecordQualityReport,
   RecordSessionState,
   TelemetryFrame,
   TelemetryLinkStatus,
@@ -86,7 +43,6 @@ export const chartHistoryIntervalMs = 100
 export const mockTelemetryIntervalMs = 33
 // Keep mock history short enough for smooth chart rendering during long demos.
 const maxHistorySamples = 120
-const parameterSnapshotStorageKey = 'appstation.parameterSnapshots.v1'
 const emergencyIntentStorageKey = 'appstation.emergencyRequested.v1'
 
 function persistEmergencyIntent(requested: boolean) {
@@ -122,42 +78,12 @@ function normalizedRecordResetSides(value: unknown, fallback: RecordResetSide[])
   const sides = value.filter((side): side is RecordResetSide => side === 'left' || side === 'right')
   return sides.length > 0 ? Array.from(new Set(sides)) : fallback.slice()
 }
-function returnedRecordResetState(session: RecordSessionState, side: RecordResetSide) {
-  const required = session.participation ? session.participation.arms.map((side) => side === 'left' ? 'right' : 'left') : normalizedRecordResetSides(session.resetRequiredSides, defaultRecordResetRequiredSides)
-  const returned = normalizedRecordResetSides(session.resetReturnedSides, [])
-  if (!returned.includes(side)) returned.push(side)
-  return {
-    resetReturnedSides: returned,
-    resetReady: required.every((requiredSide) => returned.includes(requiredSide)),
-  }
-}
 // 配置请求共用保存队列；追踪录制启动时，应同时检查它是否等待最近一次配置落盘。
 let configSaveQueue: Promise<{ active: AppConfig; draft: AppConfig }> | undefined
 type ConfigEdit = (config: AppConfig) => AppConfig
-const pendingConfigEdits = new Set<ConfigEdit>()
 let rejectedEditsUndo: ConfigEdit | undefined
 
 // 仍显示为被拒值的字段换回拒绝前的生效值；之后又改过或已被后端刷新的字段保持当前值。
-function restoreRejectedValue(rejected: unknown, confirmed: unknown, current: unknown): unknown {
-  const record = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-  if (record(rejected) && record(confirmed) && record(current)) {
-    const result = { ...current }
-    for (const key of Object.keys(rejected)) result[key] = restoreRejectedValue(rejected[key], confirmed[key], current[key])
-    return result
-  }
-  return JSON.stringify(current) === JSON.stringify(rejected) ? confirmed : current
-}
-const manualAxisOrder: ManualControlAxis[] = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']
-const manualAxisKeys = ['x', 'y', 'z', 'roll', 'pitch', 'yaw'] as const
-const manualAxisDirectionSign = {
-  left: [1, 1, 1, 1, 1, 1],
-  right: [1, 1, 1, 1, 1, 1],
-} as const
-/** Key used to lock one manual jog button until the estimated HAL move settles. */
-function manualAxisBusyKey(side: ManualControlState['selectedSide'], axis: ManualControlAxis) {
-  return `${side}-${axis}`
-}
 
 /** 排队中的写入可取前一项生效的配置。队列清空后，下一次操作使用当时的草稿。 */
 export function queueSettingsWrite(
@@ -186,125 +112,10 @@ export function queueSettingsWrite(
   return next
 }
 
-function withPendingConfigEdits(config: AppConfig) {
-  for (const edit of pendingConfigEdits) config = edit(config)
-  return config
-}
 
-function publishSavedConfig(active: AppConfig) {
-  const visible = withPendingConfigEdits(active)
-  const draft = useTelemetryStore.getState().config
-  // 相同内容的保存应答无须替换草稿，否则会清掉设置页对本次应用的提示。
-  if (JSON.stringify(visible) === JSON.stringify(draft)) return pendingConfigEdits.size === 0 ? draft : active
-  useTelemetryStore.setState({ config: visible })
-  return active
-}
 
-function queueConfigSave(edit: ConfigEdit, optimistic: boolean, confirmMappingSide?: 'left' | 'right') {
-  const write = queueSettingsWrite(async (previous) => {
-    const candidate = edit(previous)
-    let active: AppConfig
-    try {
-      active = normalizeConfig(confirmMappingSide ? await putConfig(candidate, confirmMappingSide) : await putConfig(candidate))
-    } catch (error) {
-      // 后端明确拒绝（校验失败或 HAL 拒绝）时记住拒绝前的生效值；写锁冲突、租约或网络等暂时失败仍随下次保存重试。
-      const { status, code } = error as { status?: number; code?: string }
-      if (optimistic && (status === 400 || status === 422 || code === 'HAL_REJECTED')) {
-        const earlier = rejectedEditsUndo
-        rejectedEditsUndo = (config) => restoreRejectedValue(candidate, previous, earlier ? earlier(config) : config) as AppConfig
-      }
-      throw error
-    } finally {
-      pendingConfigEdits.delete(edit)
-    }
-    useTelemetryStore.setState({ configSaveError: null })
-    return publishSavedConfig(active)
-  }, optimistic ? edit : undefined)
-  if (optimistic) {
-    pendingConfigEdits.add(edit)
-    useTelemetryStore.setState((state) => ({ config: edit(state.config) }))
-  }
-  return write
-}
-/** Convert UI units to pulse units for per-axis jog safety limits. */
-function manualAxisPulsePerUiUnit(
-  config: AppConfig,
-  side: ManualControlState['selectedSide'],
-  axisIndex: number,
-) {
-  const kinematics = config.motion.kinematics
-  const signed = side === 'left' ? kinematics.leftSignedPulsePerUnit : kinematics.rightSignedPulsePerUnit
-  const unsigned = side === 'left' ? kinematics.leftPulsePerUnit : kinematics.rightPulsePerUnit
-  const pulsePerUnit = Math.abs(Number(signed?.[axisIndex] ?? unsigned?.[axisIndex] ?? 0))
-  if (!Number.isFinite(pulsePerUnit) || pulsePerUnit <= 0) return 0
-  return axisIndex < 3 ? pulsePerUnit / 1000 : pulsePerUnit
-}
-/** Clamp frontend jog steps to the same pulse-derived limits as the backend. */
-function manualAxisStepLimit(
-  config: AppConfig,
-  side: ManualControlState['selectedSide'],
-  axis: ManualControlAxis,
-  speedMode: ManualSpeedMode,
-) {
-  const axisIndex = manualAxisOrder.indexOf(axis)
-  if (axisIndex < 0) return Number.POSITIVE_INFINITY
-  const pulsePerUiUnit = manualAxisPulsePerUiUnit(config, side, axisIndex)
-  return manualAxisStepLimitFromPulse(pulsePerUiUnit, axisIndex >= 3, speedMode)
-}
-/** 计算对应的业务值或展示值。 */
-function clampManualAxisStep(
-  config: AppConfig,
-  side: ManualControlState['selectedSide'],
-  axis: ManualControlAxis,
-  step: number,
-  speedMode: ManualSpeedMode,
-) {
-  return Math.min(Math.max(0, step), manualAxisStepLimit(config, side, axis, speedMode))
-}
 
-/** Apply side-specific sign conventions before sending a manual jog command. */
-function manualAxisEffectiveDirection(
-  side: ManualControlState['selectedSide'],
-  axisIndex: number,
-  direction: number,
-) {
-  const sign = manualAxisDirectionSign[side][axisIndex] ?? 1
-  return direction * sign >= 0 ? 1 : -1
-}
-/** 计算或执行手动控制的对应逻辑。 */
-function manualAxisLockMs(
-  config: AppConfig,
-  side: ManualControlState['selectedSide'],
-  axis: ManualControlAxis,
-  step: number,
-  speedMode: ManualSpeedMode,
-) {
-  // 前端先按运动参数估算轴占用时间，避免用户连点时堆积多条点动命令。
-  const axisIndex = manualAxisOrder.indexOf(axis)
-  const profile = side === 'left' ? config.motion.leftProfile : config.motion.rightProfile
-  const group = axisIndex < 3 ? profile.translation : profile.rotation
-  const velocityCap = axisIndex < 3 ? 20000 : 30
-  const maxVelocity = manualMaxVelocity(group.maxSpeed, velocityCap, speedMode)
-  const accTimeMs = Math.min(Math.max(group.accTimeSec, 0.001), 5) * 500
-  const decTimeMs = Math.min(Math.max(group.decTimeSec, 0.001), 5) * 500
-  const travelMs = (Math.abs(step) / maxVelocity) * 1000
-  return Math.min(Math.max(travelMs + accTimeMs + decTimeMs + 400, 500), 30000)
-}
 
-const initialManualState: ManualControlState = {
-  selectedSide: 'left',
-  selectedAxis: 'X',
-  axisStepUm: 100,
-  axisStepDeg: 1,
-  speedMode: 'fine',
-  axisBusyUntil: {},
-  recording: false,
-  recordingStartedAt: null,
-  draftActions: [],
-  memories: [],
-  replayingMemoryId: null,
-  axisOffsets: {},
-}
 
 const initialRecordSession: RecordSessionState = {
   startError: null,
@@ -337,124 +148,22 @@ const initialRecordSession: RecordSessionState = {
 function cloneConfig<T>(value: T): T {
   return structuredClone(value)
 }
-/** 描述当前方法的功能边界。 */
-function isParameterSnapshotScope(value: unknown): value is ParameterSnapshotScope {
-  return value === 'all' || value === 'motion-left' || value === 'motion-right'
-}
-/** 构建当前流程需要的数据结构。 */
-function makeMotionCardSnapshotConfig(config: AppConfig, scope: Exclude<ParameterSnapshotScope, 'all'>): MotionCardSnapshotConfig {
-  const side = scope === 'motion-left' ? 'left' : 'right'
-  const fallbackRotationWorkLimits = {
-    roll: { min: -100, max: 100 },
-    pitch: { min: -100, max: 100 },
-    yaw: { min: -7, max: 7 },
-  }
-  return {
-    cardNo: side === 'left' ? config.motion.leftCardNo : config.motion.rightCardNo,
-    motionThreadHz: config.motion.motionThreadHz,
-    yawSoftLimitDeg: config.motion.yawSoftLimitDeg,
-    positionSource: config.motion.positionSource,
-    profile: cloneConfig(side === 'left' ? config.motion.leftProfile : config.motion.rightProfile),
-    softLimits: cloneConfig(side === 'left' ? config.motion.leftSoftLimits : config.motion.rightSoftLimits),
-    rotationWorkLimitEnabled: Boolean(config.motion.rotationWorkLimits?.enabled),
-    rotationWorkLimits: cloneConfig(config.motion.rotationWorkLimits?.[side] ?? fallbackRotationWorkLimits),
-  }
-}
 
-/** 应用对应配置或状态。 */
-function applyMotionCardSnapshotConfig(config: AppConfig, scope: Exclude<ParameterSnapshotScope, 'all'>, snapshot: MotionCardSnapshotConfig): AppConfig {
-  if (scope === 'motion-left') {
-    return {
-      ...config,
-      motion: {
-        ...config.motion,
-        leftCardNo: snapshot.cardNo,
-        motionThreadHz: snapshot.motionThreadHz,
-        yawSoftLimitDeg: snapshot.yawSoftLimitDeg,
-        positionSource: snapshot.positionSource,
-        leftProfile: cloneConfig(snapshot.profile),
-        leftSoftLimits: cloneConfig(snapshot.softLimits),
-        rotationWorkLimits: {
-          ...config.motion.rotationWorkLimits,
-          enabled: snapshot.rotationWorkLimitEnabled ?? config.motion.rotationWorkLimits.enabled,
-          left: cloneConfig(snapshot.rotationWorkLimits ?? config.motion.rotationWorkLimits.left),
-        },
-      },
-    }
-  }
-  return {
-    ...config,
-    motion: {
-      ...config.motion,
-      rightCardNo: snapshot.cardNo,
-      motionThreadHz: snapshot.motionThreadHz,
-      yawSoftLimitDeg: snapshot.yawSoftLimitDeg,
-      positionSource: snapshot.positionSource,
-      rightProfile: cloneConfig(snapshot.profile),
-      rightSoftLimits: cloneConfig(snapshot.softLimits),
-      rotationWorkLimits: {
-        ...config.motion.rotationWorkLimits,
-        enabled: snapshot.rotationWorkLimitEnabled ?? config.motion.rotationWorkLimits.enabled,
-        right: cloneConfig(snapshot.rotationWorkLimits ?? config.motion.rotationWorkLimits.right),
-      },
-    },
-  }
-}
 
-/** 描述当前方法的功能边界。 */
-function parameterSnapshotScopeLabel(scope: ParameterSnapshotScope) {
-  if (scope === 'all') return '全局硬件'
-  return `${operatorSideLabel(operatorSideForHardwareSide(scope === 'motion-left' ? 'left' : 'right'))}运动控制卡`
-}
 
-/** 读取对应的本地状态或存储数据。 */
-function readParameterSnapshots(): ParameterSnapshot[] {
-  try {
-    if (typeof window === 'undefined') return []
-    const raw = window.localStorage.getItem(parameterSnapshotStorageKey)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((item): item is ParameterSnapshot =>
-      typeof item?.id === 'string'
-      && typeof item.name === 'string'
-      && typeof item.createdAt === 'number'
-      && isParameterSnapshotScope(item.scope)
-      && typeof item.config === 'object'
-      && item.config !== null,
-    )
-  } catch {
-    return []
-  }
-}
-/** 读取对应的本地状态或存储数据。 */
-function persistParameterSnapshots(snapshots: ParameterSnapshot[]) {
-  try {
-    if (typeof window === 'undefined') return
-    window.localStorage.setItem(parameterSnapshotStorageKey, JSON.stringify(snapshots))
-  } catch {
-    // 说明当前代码块的功能用途。
-  }
-}
 
 interface TelemetryStore {
   tick: number
   frame: TelemetryFrame
   history: TelemetrySample[]
   logs: LogEntry[]
-  diagnostics: DiagnosticItem[]
   config: AppConfig
-  picoConnection: { state: ConnectionState; message: string; checkedAt: number | null }
-  picoNetworkInfo: PicoNetworkInfo | null
   recording: boolean
   autoRunning: boolean
-  clutchActive: boolean
   episodeCount: number
   frameCount: number
   logPanelOpen: boolean
   dangerOverride: number | null
-  /** 最近一次单项设置自动保存失败的原因；下次保存成功后清除。 */
-  configSaveError: string | null
   controlSafety: ControlSafetyState
   controlLease: ControlLeaseState
   /** 新平台原生快照与配置（B-35：页面逐步改为直接读这里）。 */
@@ -462,13 +171,7 @@ interface TelemetryStore {
   nativeConfig: NativeConfig | null
   observerMode: boolean
   setObserverMode: (observe: boolean) => void
-  qualityReport: QualityReport | null
   recordSession: RecordSessionState
-  manualControl: ManualControlState
-  motionCommand: MotionCommands
-  setMotionEnabled: (side: ManualControlState['selectedSide'], enabled: boolean) => void
-  gripperCommand: Record<ManualControlState['selectedSide'], GripperCommandProgress>
-  parameterSnapshots: ParameterSnapshot[]
   mockTimer: number | null
   backendWs: WebSocket | null
   backendReconnectTimer: number | null
@@ -479,56 +182,11 @@ interface TelemetryStore {
   startBackend: () => void
   stopBackend: () => void
   setLogPanelOpen: (open: boolean) => void
-  startRecording: () => void
-  pauseRecording: () => void
-  saveEpisode: () => void
-  discardEpisode: () => void
-  setRecordDatasetName: (name: string) => void
-  setRecordTask: (task: string) => void
-  setRecordParticipation: (value: Participation) => void
-  setRecordTargetEpisodes: (n: number) => void
-  setRecordEpisodeTimes: (episodeS: number, resetS: number) => void
-  startRecordSession: (datasetName: string, task: string) => void
-  saveRecordEpisode: () => void
-  discardRecordEpisode: () => void
-  acceptRecordQualityReport: () => void
-  rejectRecordQualityReport: () => void
-  finishRecordSession: () => void
-  skipRecordReset: () => void
-  tareRecordForceSensors: () => void
-  toggleRecordClutch: () => void
-  setRecordSpeedMode: (mode: ManualSpeedMode) => void
-  homeRecordArms: () => void
-  returnRecordMotionOrigin: (side: ManualControlState['selectedSide']) => Promise<void>
   triggerEmergencyStop: () => void
-  clearRecordSession: () => void
-  setClutchActive: (active: boolean) => void
   setAutoRunning: (running: boolean) => void
   setDangerOverride: (danger: number | null) => void
   acknowledgeSafety: () => void
   injectLog: (level: LogLevel, msg: string, channel?: LogEntry['channel']) => void
-  sendBackendCommandLog: (level: LogLevel, msg: string, channel?: LogEntry['channel']) => void
-  refreshHardwareStatus: () => Promise<void>
-  runDiagnostics: () => Promise<void>
-  setPicoConnectionStatus: (state: ConnectionState, message: string) => void
-  autoConfigurePicoNetwork: (picoIp?: string) => Promise<PicoNetworkInfo>
-  updateConfig: (patch: Partial<AppConfig>, confirmMappingSide?: 'left' | 'right') => void
-  saveForceAxisSigns: (side: 'left' | 'right', signs: number[]) => Promise<void>
-  saveParameterSnapshot: (scope: ParameterSnapshotScope, name: string) => void
-  applyParameterSnapshot: (id: string) => void
-  deleteParameterSnapshot: (id: string) => void
-  selectManualAxis: (side: ManualControlState['selectedSide'], axis: ManualControlAxis) => void
-  setManualAxisStep: (unit: 'um' | '°', value: number) => void
-  setManualSpeedMode: (mode: ManualSpeedMode) => void
-  issueManualAxisMove: (side: ManualControlState['selectedSide'], axis: ManualControlAxis, direction: -1 | 1) => void
-  issueManualGripperMove: (side: ManualControlState['selectedSide'], command: ManualGripperCommand, targetMm?: number) => void
-  startManualRecording: () => void
-  stopManualRecording: () => void
-  saveManualMemory: (name?: string) => void
-  replayManualMemory: (id: number) => void
-  pauseManualReplay: () => void
-  deleteManualMemory: (id: number) => void
-  closeQualityReport: () => void
 }
 
 const emptyFrame: TelemetryFrame = {
@@ -654,10 +312,7 @@ function buildFrame(state: TelemetryStore): TelemetryFrame {
   const t = tick / 50
   const jointPositions = Array.from({ length: 12 }, (_, index) => {
     const linearScale = index % 6 < 3 ? 520 : 85
-    const side = index < 6 ? 'left' : 'right'
-    const axis = manualAxisOrder[index % 6]
-    const offset = state.manualControl.axisOffsets[`${side}-${axis}`] ?? 0
-    return Math.sin(t * (0.22 + index * 0.015) + index * 0.74) * linearScale + offset
+    return Math.sin(t * (0.22 + index * 0.015) + index * 0.74) * linearScale
   })
   const forceLeftRaw = [
     Math.sin(t * 1.8) * 0.8,
@@ -836,9 +491,6 @@ function buildFrame(state: TelemetryStore): TelemetryFrame {
 }
 
 let _logIdSeq = 0
-let _manualActionIdSeq = 0
-let _gripperCommandIdSeq = 0
-let _manualMemoryIdSeq = 0
 /** Create a bounded in-memory log entry for UI-only events. */
 function makeLog(level: LogLevel, msg: string, channel?: LogEntry['channel']): LogEntry {
   const id = ++_logIdSeq
@@ -888,10 +540,6 @@ type TelemetryStorePatch = Partial<TelemetryStore>
 type TelemetryStoreSet = (partial: TelemetryStorePatch | ((state: TelemetryStore) => TelemetryStorePatch), replace?: false) => void
 type TelemetryStoreGet = () => TelemetryStore
 
-let finishRecordSessionAfterReview = false
-let recordSessionStartInFlight = false
-let recordMotionOriginInFlight = false
-let recordResetSkipInFlight = false
 let pendingBackendFrame: TelemetryFrame | null = null
 let backendFrameDelayTimer: number | null = null
 let backendFrameRaf: number | null = null
@@ -919,41 +567,6 @@ function removeBackendVisibilityFlush() {
   if (!backendVisibilityHandler || typeof document === 'undefined') return
   document.removeEventListener('visibilitychange', backendVisibilityHandler)
   backendVisibilityHandler = null
-}
-/** Finalize the backend session after the quality-report review flow closes. */
-function finishRecordSessionNow(set: TelemetryStoreSet) {
-  void finishRecordSessionApi().finally(() => {
-    finishRecordSessionAfterReview = false
-    set((state) => ({
-      recording: false,
-      recordSession: {
-        ...state.recordSession,
-        phase: 'idle',
-        phaseStartedAt: null,
-        recorderFps: 0,
-        recorderFrameCount: 0,
-        recorderLateFrames: 0,
-        recorderElapsedS: 0,
-        recorderTotalS: -1,
-        latestQualityReport: null,
-        resetPending: false,
-        resetReturnedSides: [],
-        resetReady: false,
-        returnOriginInFlight: false,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', 'record session finished and finalized', '[LEROBOT]')),
-    }))
-  })
-  set((state) => ({
-    recording: false,
-    recordSession: {
-      ...state.recordSession,
-      phase: 'finishing',
-      phaseStartedAt: Date.now(),
-      recorderElapsedS: 0,
-      recorderTotalS: -1,
-    },
-  }))
 }
 /** 描述当前方法的功能边界。 */
 function recordProgressFromStatus(session: RecordSessionState, status: RecordStatusApi) {
@@ -1127,7 +740,6 @@ function startBackendStaleWatchdog(set: TelemetryStoreSet, get: TelemetryStoreGe
         frame: { ...state.frame, wsOk: false },
         controlSafety: interruptedControlSafety(state.controlSafety),
       }))
-      motionCommands.invalidate('遥测停滞，未获得执行确认')
     }
   }, 250)
 }
@@ -1148,49 +760,8 @@ function clearPendingBackendFrameFlush() {
   lastBackendFrameCommitAt = 0
   lastBackendHistoryCommitAt = 0
 }
-/** 读取对应的本地状态或存储数据。 */
-function mergeConfig(current: AppConfig, patch: Partial<AppConfig>): AppConfig {
-  // 设置页按分组提交补丁；深合并可以保留未编辑分组里的现有参数。
-  return {
-    ...current,
-    ...patch,
-    hal: { ...current.hal, ...patch.hal },
-    cameras: { ...current.cameras, ...patch.cameras },
-    force: { ...current.force, ...patch.force },
-    motion: { ...current.motion, ...patch.motion },
-    gripper: { ...current.gripper, ...patch.gripper },
-    safety: { ...current.safety, ...patch.safety },
-    zmq: { ...current.zmq, ...patch.zmq },
-    storage: { ...current.storage, ...patch.storage },
-    picoVision: { ...current.picoVision, ...patch.picoVision },
-    teleop: { ...current.teleop, ...patch.teleop },
-    wsl: { ...current.wsl, ...patch.wsl },
-  }
-}
 
 // 设置卡会展开整组旧值。将实际改动的字段合入前一次写入结果，保留快照的其他字段。
-function rebaseConfigValue(before: unknown, edited: unknown, active: unknown): unknown {
-  if (edited === before) return active
-  if (active === before) return edited
-  if (Array.isArray(edited) && Array.isArray(before)) {
-    if (JSON.stringify(edited) === JSON.stringify(before)) return active
-    if (Array.isArray(active) && edited.length === before.length && active.length === before.length) {
-      return edited.map((value, index) => rebaseConfigValue(before[index], value, active[index]))
-    }
-    return edited
-  }
-  const record = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-  if (!record(before) || !record(edited) || !record(active)) return edited
-  const result = { ...active }
-  for (const key of Object.keys(before)) {
-    if (!(key in edited)) delete result[key]
-  }
-  for (const key of Object.keys(edited)) {
-    if (before[key] !== edited[key]) result[key] = rebaseConfigValue(before[key], edited[key], active[key])
-  }
-  return result
-}
 
 /** 应用当前现场硬件的前端配置迁移。 */
 export function normalizeConfig(config: AppConfig): AppConfig {
@@ -1320,128 +891,10 @@ export function diagnosticsFromHardwareStatus(
     return item
   })
 }
-/** 计算对应的业务值或展示值。 */
-function picoConnectionFromHardwareStatus(status: Awaited<ReturnType<typeof fetchHardwareStatus>>) {
-  if (!status.pico) return null
-  return {
-    state: status.pico.ok ? 'ok' : 'warn',
-    message: status.pico.message,
-    checkedAt: Date.now(),
-  } satisfies TelemetryStore['picoConnection']
-}
 
-/** 构建当前流程需要的数据结构。 */
-function appendManualAction(manual: ManualControlState, action: ManualControlAction): ManualControlState {
-  if (!manual.recording) return manual
-  return {
-    ...manual,
-    draftActions: [...manual.draftActions, action],
-  }
-}
 /** 计算对应的业务值或展示值。 */
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-/** 计算对应的业务值或展示值。 */
-function speedModeText(mode: ManualSpeedMode) {
-  if (mode === 'coarse') return '粗调'
-  if (mode === 'medium') return '中速'
-  return '精调'
-}
-/** 构建当前流程需要的数据结构。 */
-function makeQualityReport(episode: number, frames: number): QualityReport {
-  return {
-    episode,
-    durationSec: Math.max(1, frames / 30),
-    frames,
-    task: 'Assemble ICF target component',
-    maxSkewMs: 8.3,
-    jitterMs: 1.2,
-    maxForceLeft: 3.2,
-    maxForceRight: 5.8,
-    warnings: ['左腕相机模拟掉 1 帧，需要在真实采集时检查 USB 带宽', '右臂 Fx 接近警告阈值，建议复核接触力控制'],
-  }
-}
-/** 计算对应的业务值或展示值。 */
-function maxAbs(values: number[]) {
-  return values.reduce((max, value) => Math.max(max, Math.abs(value)), 0)
-}
-/** 计算对应的业务值或展示值。 */
-function cameraHealthDrops(frame: TelemetryFrame) {
-  return {
-    global: frame.cameras.find((camera) => camera.key === 'global')?.health === 'ok' ? 0 : 1,
-    wristLeft: frame.cameras.find((camera) => camera.key === 'wrist_left')?.health === 'ok' ? 0 : 1,
-    wristRight: frame.cameras.find((camera) => camera.key === 'wrist_right')?.health === 'ok' ? 0 : 1,
-  }
-}
-/** 构建当前流程需要的数据结构。 */
-function makeRecordQualityReport(state: TelemetryStore): RecordQualityReport {
-  const session = state.recordSession
-  const frame = state.frame
-  const frameCount = Math.max(1, session.recorderFrameCount)
-  const durationS = Math.max(1, session.recorderElapsedS || frameCount / 30)
-  const cameraDrops = cameraHealthDrops(frame)
-  const maxForceLeft = maxAbs(frame.forceLeft)
-  const maxForceRight = maxAbs(frame.forceRight)
-  const warnings: string[] = []
-  if (session.recorderLateFrames > 0) warnings.push(`检测到 ${session.recorderLateFrames} 个迟帧，请复核采集链路`)
-  if (Object.values(cameraDrops).some((drops) => drops > 0)) warnings.push('存在相机健康状态异常，请检查预览链路')
-  if (maxForceLeft > 4 || maxForceRight > 4) warnings.push('力觉峰值接近安全阈值，请复核操作过程')
-
-  return {
-    index: session.currentEpisode,
-    frameCount,
-    durationS,
-    status: 'ok',
-    maxForceLeft,
-    maxForceRight,
-    lateFrames: session.recorderLateFrames,
-    cameraDrops,
-    warnings,
-    passed: warnings.length === 0,
-  }
-}
-/** 构建当前流程需要的数据结构。 */
-function reportFromSavedEpisode(fallback: RecordQualityReport, episode?: RecordEpisodeSaveApi): RecordQualityReport {
-  if (!episode) return fallback
-  const warnings = Array.isArray(episode.warnings) ? episode.warnings : fallback.warnings
-  const drops = episode.cameraDrops ?? {}
-  return {
-    ...fallback,
-    index: typeof episode.episodeIndex === 'number' ? episode.episodeIndex : fallback.index,
-    frameCount: typeof episode.frames === 'number' ? episode.frames : fallback.frameCount,
-    durationS: typeof episode.durationS === 'number' ? episode.durationS : fallback.durationS,
-    lateFrames: typeof episode.lateFrames === 'number' ? episode.lateFrames : fallback.lateFrames,
-    maxForceLeft: typeof episode.maxForceLeft === 'number' ? episode.maxForceLeft : fallback.maxForceLeft,
-    maxForceRight: typeof episode.maxForceRight === 'number' ? episode.maxForceRight : fallback.maxForceRight,
-    cameraDrops: {
-      global: drops.global ?? fallback.cameraDrops.global,
-      wristLeft: drops.wrist_left ?? fallback.cameraDrops.wristLeft,
-      wristRight: drops.wrist_right ?? fallback.cameraDrops.wristRight,
-      microscope: drops.microscope,
-    },
-    warnings,
-    passed: warnings.length === 0,
-    // 后端评估和时序统计原先没带进报告，弹窗只能按前端旧规则推断，后端判"接受"也会显示"建议复核"。
-    ...(episode.qualityAssessment ? { qualityAssessment: episode.qualityAssessment } : {}),
-    ...(typeof episode.maxSkewMs === 'number' ? { maxSkewMs: episode.maxSkewMs } : {}),
-    ...(episode.cameraMinFps ? { cameraMinFps: episode.cameraMinFps } : {}),
-    ...(episode.cameraWorkerFallbacks ? { cameraWorkerFallbacks: episode.cameraWorkerFallbacks } : {}),
-    ...(episode.trainingQuality ? { trainingQuality: episode.trainingQuality } : {}),
-  }
-}
-/** 构建当前流程需要的数据结构。 */
-function makeDiscardedEpisodeRecord(session: RecordSessionState): EpisodeRecord {
-  return {
-    index: session.latestQualityReport?.index ?? session.currentEpisode,
-    frameCount: session.latestQualityReport?.frameCount ?? Math.max(0, session.recorderFrameCount),
-    durationS: session.latestQualityReport?.durationS ?? Math.max(0, session.recorderElapsedS),
-    status: 'discarded',
-    maxForceLeft: 0,
-    maxForceRight: 0,
-    lateFrames: session.recorderLateFrames,
-    cameraDrops: { global: 0, wristLeft: 0, wristRight: 0 },
-  }
 }
 /** 构建当前流程需要的数据结构。 */
 function advanceRecordSession(session: RecordSessionState): RecordSessionState {
@@ -1505,14 +958,6 @@ function rejectUnsafeControl(get: TelemetryStoreGet, set: TelemetryStoreSet): bo
   return true
 }
 
-function rejectRecordingOriginReturn(get: TelemetryStoreGet, set: TelemetryStoreSet): boolean {
-  const state = get()
-  if (!state.recording && ['idle', 'resetting', 'reviewing'].includes(state.recordSession.phase)) return false
-  set((current) => ({
-    logs: appendLog(current.logs, makeLog('WARNING', '请先保存或丢弃当前录制片段，等待处理完成后再返回工作原点', '[LEROBOT]')),
-  }))
-  return true
-}
 
 function assertControlGeneration(get: TelemetryStoreGet, generation: number) {
   if (get().controlSafety.generation !== generation) throw new Error('控制流程已被安全事件取消，请重新操作')
@@ -1531,13 +976,9 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
   frame: emptyFrame,
   history: [],
   logs: [makeLog('INFO', mockMode ? 'M0 test telemetry fixture started at 30Hz' : 'Backend telemetry initializing', '[BACKEND]')],
-  diagnostics: defaultDiagnostics,
   config: defaultConfig,
-  picoConnection: { state: 'pending', message: '尚未检查 PICO ADB', checkedAt: null },
-  picoNetworkInfo: null,
   recording: false,
   autoRunning: false,
-  clutchActive: false,
   episodeCount: 42,
   frameCount: 0,
   logPanelOpen: false,
@@ -1552,14 +993,7 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
   },
   controlLease: initialControlLease(!mockMode),
   dangerOverride: null,
-  configSaveError: null,
-  qualityReport: null,
   recordSession: initialRecordSession,
-  manualControl: initialManualState,
-  motionCommand: { left: initialMotionCommand(), right: initialMotionCommand() },
-  setMotionEnabled: (side, enabled) => motionCommands.setEnabled(side, enabled),
-  gripperCommand: { left: initialGripperCommandProgress(), right: initialGripperCommandProgress() },
-  parameterSnapshots: readParameterSnapshots(),
   mockTimer: null,
   backendWs: null,
   native: null,
@@ -1603,7 +1037,6 @@ startMock: () => {
           logs,
         }
       })
-      motionCommands.receiveFrame(get().frame)
     }, mockTelemetryIntervalMs)
     set({ mockTimer: timer })
   },
@@ -1619,7 +1052,6 @@ stopMock: () => {
         telemetryLink: { state: 'offline' as const, lastFrameReceivedAt: state.telemetryLink.lastFrameReceivedAt },
       } : {}),
     }))
-    if (timer) motionCommands.invalidate('遥测已停止，未获得执行确认')
   },
 
 /** 启动对应流程。 */
@@ -1630,7 +1062,6 @@ startBackend: () => {
     set({ observerMode: backendObserverMode })
     const connectionGeneration = ++backendConnectionGeneration
     const connectionIsCurrent = () => backendConnectionGeneration === connectionGeneration
-    motionCommands.invalidate('遥测连接中，未获得执行确认')
     startBackendStaleWatchdog(set, get)
     installBackendVisibilityFlush(set, get)
     set((state) => ({
@@ -1687,10 +1118,8 @@ startBackend: () => {
         if (!connectionIsCurrent() || get().backendWs !== ws) return
         const invalidated = get().controlLease.status === 'active' && controlLease.status !== 'active'
         set((state) => ({ controlLease,
-          ...(invalidated ? { controlSafety: interruptedControlSafety(state.controlSafety), autoRunning: false,
-            clutchActive: false, manualControl: { ...state.manualControl, replayingMemoryId: null, recording: false } } : {}),
+          ...(invalidated ? { controlSafety: interruptedControlSafety(state.controlSafety), autoRunning: false } : {}),
         }))
-        if (invalidated) motionCommands.invalidate('执行侧安全租约失效，未获得执行确认')
       },
     })
     backendLeaseSession = leaseSession
@@ -1749,18 +1178,11 @@ startBackend: () => {
             set((state) => ({
               controlSafety: { ...initialControlSafety(), generation: state.controlSafety.generation + 1, emergencyRequested: true },
               autoRunning: false,
-              clutchActive: false,
-              manualControl: { ...state.manualControl, replayingMemoryId: null, recording: false },
-              gripperCommand: {
-                left: { ...initialGripperCommandProgress(), requestId: ++_gripperCommandIdSeq },
-                right: { ...initialGripperCommandProgress(), requestId: ++_gripperCommandIdSeq },
-              },
             }))
           }
           const frame = parseTelemetryFrame(message.data)
           backendSafetyFrameSequence += 1
           lastBackendFrameReceivedAt = Date.now()
-          motionCommands.receiveFrame(frame)
           enqueueBackendFrame(set, get, frame)
           // 说明当前代码块的功能用途。
           return
@@ -1782,7 +1204,6 @@ startBackend: () => {
             telemetryLink: { state: 'stale', lastFrameReceivedAt: state.telemetryLink.lastFrameReceivedAt },
             controlSafety: interruptedControlSafety(state.controlSafety),
           }))
-          motionCommands.invalidate('遥测数据无效，未获得执行确认')
         }
         set((state) => ({
           logs: appendLog(state.logs, makeLog('WARNING', `backend ws message ignored: ${String(error)}`, '[BACKEND]')),
@@ -1801,7 +1222,6 @@ startBackend: () => {
         controlSafety: interruptedControlSafety(state.controlSafety),
         controlLease: { ...initialControlLease(), status: 'expired', reason: '连接错误，控制租约已撤销' },
       }))
-      motionCommands.invalidate('遥测断连，未获得执行确认')
     }
     ws.onclose = (event) => {
       if (get().backendWs !== ws) {
@@ -1810,7 +1230,6 @@ startBackend: () => {
       leaseSession.dispose()
       backendConnectionGeneration += 1
       clearPendingBackendFrameFlush()
-      motionCommands.invalidate('遥测断连，未获得执行确认')
       if (event.code === 1008 || transportRestartReason !== null) {
         set((state) => ({
           backendWs: null,
@@ -1877,632 +1296,10 @@ stopBackend: () => {
       controlSafety: interruptedControlSafety(state.controlSafety),
       controlLease: { ...initialControlLease(get().controlLease.required), status: 'expired', reason: '连接已停止，控制租约已撤销' },
     }))
-    motionCommands.invalidate('遥测已停止，未获得执行确认')
   },
 
 /** 设置当前流程的对应状态。 */
 setLogPanelOpen: (open) => set({ logPanelOpen: open }),
-
-/** 启动对应流程。 */
-startRecording: () =>
-    set((state) => ({
-      recording: true,
-      logs: appendLog(state.logs, makeLog('INFO', 'Record session started', '[LEROBOT]')),
-    })),
-
-/** 停止对应流程。 */
-pauseRecording: () =>
-    set((state) => ({
-      recording: false,
-      logs: appendLog(state.logs, makeLog('INFO', 'Record session paused', '[LEROBOT]')),
-    })),
-
-/** 描述当前方法的功能边界。 */
-saveEpisode: () =>
-    set((state) => {
-      const nextEpisode = state.episodeCount + 1
-      const report = makeQualityReport(state.episodeCount, Math.max(state.frameCount, 1))
-      return {
-        recording: false,
-        episodeCount: nextEpisode,
-        frameCount: 0,
-        qualityReport: report,
-        logs: appendLog(state.logs, makeLog('INFO', `Episode #${state.episodeCount} saved`, '[LEROBOT]')),
-      }
-    }),
-
-/** 删除对应数据并同步界面状态。 */
-discardEpisode: () =>
-    set((state) => ({
-      recording: false,
-      frameCount: 0,
-      logs: appendLog(state.logs, makeLog('WARNING', 'Current episode discarded', '[LEROBOT]')),
-    })),
-
-/** 设置当前流程的对应状态。 */
-setRecordDatasetName: (name) =>
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        datasetName: name,
-        ...(name !== state.recordSession.datasetName ? { currentEpisode: 0, savedEpisodes: 0, sessionSavedEpisodes: 0 } : {}),
-      },
-    })),
-
-/** 设置当前流程的对应状态。 */
-setRecordParticipation: (participation) => set((state) => state.recordSession.phase === 'idle' ? ({ recordSession: { ...state.recordSession, participation, resetRequiredSides: participation.arms.map((side) => side === 'left' ? 'right' : 'left') } }) : {}),
-
-setRecordTask: (task) =>
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        task,
-      },
-    })),
-
-/** 设置当前流程的对应状态。 */
-setRecordTargetEpisodes: (n) =>
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        targetEpisodes: Math.max(1, Math.round(n)),
-      },
-    })),
-
-/** 设置当前流程的对应状态。 */
-setRecordEpisodeTimes: (episodeS, resetS) =>
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        episodeTimeS: Math.max(1, episodeS),
-        resetTimeS: Math.max(0, resetS),
-      },
-    })),
-
-/** 启动对应流程。 */
-startRecordSession: (datasetName, task) => {
-    if (rejectUnsafeControl(get, set)) return
-    const generation = get().controlSafety.generation
-    if (recordSessionStartInFlight || get().recordSession.phase !== 'idle') {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record session start ignored: start is already pending', '[LEROBOT]')),
-      }))
-      return
-    }
-    recordSessionStartInFlight = true
-    finishRecordSessionAfterReview = false
-    const nextDatasetName = datasetName.trim() || initialRecordSession.datasetName
-    set((state) => ({
-      recording: false,
-      frameCount: 0,
-      recordSession: {
-        ...state.recordSession,
-        datasetName: nextDatasetName,
-        startError: null,
-        task,
-        latestQualityReport: null,
-        phase: 'starting',
-        phaseStartedAt: null,
-        recorderFps: 0,
-        recorderFrameCount: 0,
-        recorderLateFrames: 0,
-        recorderElapsedS: 0,
-        recorderTotalS: -1,
-        resetPending: false,
-        resetReturnedSides: [],
-        resetReady: false,
-        returnOriginInFlight: false,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', `录制采集会话启动中：${nextDatasetName}`, '[LEROBOT]')),
-    }))
-    void (async () => {
-      const status = await fetchRecordStatus().catch(() => null)
-      assertControlGeneration(get, generation)
-      if (status?.active && status.safetyInterrupted) {
-        set((state) => ({
-          recording: false,
-          recordSession: recordSessionFromStatus(state, status, nextDatasetName, task),
-          logs: appendLog(state.logs, makeLog('WARNING', '存在中断片段，请先保存或丢弃；未自动结束旧会话', '[LEROBOT]')),
-        }))
-        return
-      }
-      if (status?.active) {
-        set((state) => ({
-          logs: appendLog(
-            state.logs,
-            makeLog('WARNING', 'backend still had an active record session; finalizing it before starting a new one', '[LEROBOT]'),
-          ),
-        }))
-        await finishRecordSessionApi()
-      }
-      await queueSettingsWrite(async (_, draft) => publishSavedConfig(normalizeConfig(await putConfig(draft))))
-      assertControlGeneration(get, generation)
-      const createResponse = await createRecordSessionApi(nextDatasetName, task, get().recordSession.participation)
-      assertControlGeneration(get, generation)
-      set((state) => {
-        const now = Date.now()
-        const backendStatus = createResponse.data ?? {}
-        const nextSession = recordSessionFromStatus(state, backendStatus, nextDatasetName, task, now)
-        return {
-          recording: true,
-          frameCount: 0,
-          recordSession: nextSession,
-          logs: appendLog(state.logs, makeLog('INFO', `录制采集会话已开始：${nextSession.datasetName}`, '[LEROBOT]')),
-        }
-      })
-    })()
-      .catch(async (error) => {
-        if (get().controlSafety.generation !== generation || controlSafetyBlockReason(get(), !mockMode)) {
-          set((state) => ({ recording: false, recordSession: { ...state.recordSession, phase: 'idle' } }))
-          return
-        }
-        const backendStatus = await fetchRecordStatus().catch(() => null)
-        if (get().controlSafety.generation !== generation || controlSafetyBlockReason(get(), !mockMode)) return
-        if (backendStatus?.recording) {
-          set((state) => {
-            const nextSession = recordSessionFromStatus(state, backendStatus, nextDatasetName, task)
-            return {
-              recording: true,
-              frameCount: 0,
-              recordSession: nextSession,
-              logs: appendLog(
-                state.logs,
-                makeLog('WARNING', `record session start reported conflict; synced active backend session: ${String(error)}`, '[LEROBOT]'),
-              ),
-            }
-          })
-          return
-        }
-        set((state) => ({
-          recording: false,
-          recordSession: {
-            ...state.recordSession,
-            phase: 'idle',
-            startError: error instanceof Error ? error.message : String(error),
-            phaseStartedAt: null,
-            recorderFps: 0,
-            recorderFrameCount: 0,
-            recorderLateFrames: 0,
-            recorderElapsedS: 0,
-            recorderTotalS: -1,
-          },
-          logs: appendLog(state.logs, makeLog('ERROR', `record session start failed: ${String(error)}`, '[LEROBOT]')),
-        }))
-      })
-      .finally(() => {
-        recordSessionStartInFlight = false
-      })
-  },
-
-/** 描述当前方法的功能边界。 */
-saveRecordEpisode: () => {
-    let pendingReport: RecordQualityReport | null = null
-    set((state) => {
-      if (state.recordSession.phase !== 'recording' && state.recordSession.phase !== 'interrupted') return state
-      pendingReport = makeRecordQualityReport(state)
-      const report = pendingReport
-      return {
-        recording: false,
-        recordSession: {
-          ...state.recordSession,
-          phase: 'saving',
-          phaseStartedAt: Date.now(),
-          recorderElapsedS: 0,
-          recorderTotalS: -1,
-          latestQualityReport: null,
-        },
-        logs: appendLog(state.logs, makeLog('INFO', `Episode #${report.index} save started; waiting for LeRobot files`, '[LEROBOT]')),
-      }
-    })
-    if (!pendingReport) return
-    const reportSnapshot = pendingReport
-
-    void saveRecordEpisodeApi()
-      .then((payload) => {
-        set((state) => {
-          if (state.recordSession.phase !== 'saving') return state
-          const report = reportFromSavedEpisode(reportSnapshot, payload.data?.episode)
-          const progress = recordProgressFromStatus({
-            ...state.recordSession,
-            savedEpisodes: state.recordSession.savedEpisodes + 1,
-            sessionSavedEpisodes: state.recordSession.sessionSavedEpisodes + 1,
-            currentEpisode: report.index + 1,
-          }, payload.data?.status ?? {})
-          return {
-            recording: false,
-            recordSession: {
-              ...state.recordSession,
-              ...progress,
-              latestQualityReport: report,
-              phase: 'reviewing',
-              phaseStartedAt: Date.now(),
-              recorderElapsedS: 0,
-              recorderTotalS: -1,
-              resetPending: true,
-              resetRequiredSides: defaultRecordResetRequiredSides,
-              resetReturnedSides: [],
-              resetReady: false,
-              episodeHistory: [report, ...state.recordSession.episodeHistory].slice(0, 20),
-            },
-            logs: appendLog(state.logs, makeLog('INFO', `Episode #${report.index} save completed; quality report ready`, '[LEROBOT]')),
-          }
-        })
-        if (finishRecordSessionAfterReview) {
-          set((state) => ({
-            logs: appendLog(state.logs, makeLog('WARNING', 'record session finish is waiting for quality report acceptance', '[LEROBOT]')),
-          }))
-        }
-      })
-      .catch(async (error) => {
-        const backendStatus = await fetchRecordStatus().catch(() => null)
-        set((state) => {
-          if (state.recordSession.phase !== 'saving') {
-            return {
-              recording: false,
-              logs: appendLog(state.logs, makeLog('ERROR', `record episode save failed: ${String(error)}`, '[LEROBOT]')),
-            }
-          }
-          const backendRecording = Boolean(backendStatus?.recording)
-          const backendActive = Boolean(backendStatus?.active)
-          return {
-            recording: backendRecording,
-            recordSession: {
-              ...state.recordSession,
-              phase: backendRecording ? 'recording' : backendActive ? 'resetting' : 'idle',
-              phaseStartedAt: backendRecording || backendActive ? Date.now() : null,
-              recorderFps: backendRecording ? state.recordSession.recorderFps : 0,
-              recorderFrameCount: backendRecording ? state.recordSession.recorderFrameCount : 0,
-              recorderLateFrames: backendRecording ? state.recordSession.recorderLateFrames : 0,
-              recorderElapsedS: 0,
-              recorderTotalS: backendRecording
-                ? state.recordSession.episodeTimeS
-                : backendActive
-                  ? state.recordSession.resetTimeS
-                  : -1,
-              latestQualityReport: null,
-              resetPending: backendActive ? Boolean(backendStatus?.resetPending ?? true) : false,
-              resetRequiredSides: normalizedRecordResetSides(
-                backendStatus?.resetRequiredSides,
-                defaultRecordResetRequiredSides,
-              ),
-              resetReturnedSides: normalizedRecordResetSides(backendStatus?.resetReturnedSides, []),
-              resetReady: backendActive ? Boolean(backendStatus?.resetReady) : false,
-            },
-            logs: appendLog(state.logs, makeLog('ERROR', `record episode save failed: ${String(error)}`, '[LEROBOT]')),
-          }
-        })
-        // 保存失败时保留会话，不能继续 finalize 丢弃待处理片段。
-        finishRecordSessionAfterReview = false
-      })
-  },
-
-/** 删除对应数据并同步界面状态。 */
-discardRecordEpisode: () => {
-    const session = get().recordSession
-    if (!['recording', 'interrupted', 'reviewing'].includes(session.phase)) return
-    const discardingSavedEpisode = session.latestQualityReport !== null
-    const record = makeDiscardedEpisodeRecord(session)
-    set((state) => ({ recording: false, recordSession: { ...state.recordSession,
-      phase: 'discarding', phaseStartedAt: Date.now(), resetPending: false, resetReady: false } }))
-    void discardRecordEpisodeApi().then((payload) => set((state) => {
-      if (state.recordSession.phase !== 'discarding') return state
-      return {
-        recording: false,
-        recordSession: {
-          ...state.recordSession,
-          ...recordProgressFromStatus({
-            ...state.recordSession,
-            savedEpisodes: Math.max(0, state.recordSession.savedEpisodes - (discardingSavedEpisode ? 1 : 0)),
-            sessionSavedEpisodes: Math.max(0, state.recordSession.sessionSavedEpisodes - (discardingSavedEpisode ? 1 : 0)),
-          }, payload.data ?? {}),
-          phase: 'resetting',
-          phaseStartedAt: Date.now(),
-          recorderFps: 0,
-          recorderFrameCount: 0,
-          recorderLateFrames: 0,
-          recorderElapsedS: 0,
-          recorderTotalS: state.recordSession.resetTimeS,
-          latestQualityReport: null,
-          resetPending: true,
-          resetRequiredSides: defaultRecordResetRequiredSides,
-          resetReturnedSides: [],
-          resetReady: false,
-          episodeHistory: [record, ...state.recordSession.episodeHistory.filter((item) => item.index !== record.index)].slice(0, 20),
-        },
-        logs: appendLog(state.logs, makeLog('WARNING', `Episode #${record.index} 已丢弃，等待复位`, '[LEROBOT]')),
-      }
-    })).catch((error) => {
-      set((state) => ({
-        recordSession: state.recordSession.phase === 'discarding'
-          ? { ...state.recordSession, phase: discardingSavedEpisode ? 'reviewing' : 'interrupted', resetPending: false, resetReady: false }
-          : state.recordSession,
-        logs: appendLog(state.logs, makeLog('ERROR', `record episode discard failed; pending review: ${String(error)}`, '[LEROBOT]')),
-      }))
-    })
-  },
-
-/** 描述当前方法的功能边界。 */
-acceptRecordQualityReport: () => {
-    let shouldFinish = false
-    set((state) => {
-      if (!state.recordSession.latestQualityReport) return state
-      shouldFinish = finishRecordSessionAfterReview
-      if (shouldFinish) {
-        return {
-          recordSession: {
-            ...state.recordSession,
-            latestQualityReport: null,
-          },
-          logs: appendLog(state.logs, makeLog('INFO', '质量报告已接受，结束录制会话', '[LEROBOT]')),
-        }
-      }
-      return {
-        recordSession: {
-          ...state.recordSession,
-          latestQualityReport: null,
-          phase: 'resetting',
-          phaseStartedAt: Date.now(),
-          recorderFps: 0,
-          recorderElapsedS: 0,
-          recorderTotalS: state.recordSession.resetTimeS,
-          resetPending: true,
-        },
-        logs: appendLog(state.logs, makeLog('INFO', '质量报告已接受，进入复位等待', '[LEROBOT]')),
-      }
-    })
-    if (shouldFinish) finishRecordSessionNow(set)
-  },
-
-/** 描述当前方法的功能边界。 */
-rejectRecordQualityReport: () => {
-    if (get().recordSession.phase !== 'reviewing' || !get().recordSession.latestQualityReport) return
-    finishRecordSessionAfterReview = false
-    get().discardRecordEpisode()
-  },
-
-/** 描述当前方法的功能边界。 */
-finishRecordSession: () => {
-    const phase = get().recordSession.phase
-    if (phase === 'discarding') return
-    if (phase === 'recording' || phase === 'interrupted') {
-      finishRecordSessionAfterReview = true
-      get().saveRecordEpisode()
-      return
-    }
-    if (phase === 'saving' || phase === 'reviewing') {
-      finishRecordSessionAfterReview = true
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record session finish queued until quality report is accepted', '[LEROBOT]')),
-      }))
-      return
-    }
-    finishRecordSessionNow(set)
-  },
-
-/** 描述当前方法的功能边界。 */
-skipRecordReset: () => {
-    if (rejectUnsafeControl(get, set)) return
-    const generation = get().controlSafety.generation
-    if (recordResetSkipInFlight) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record reset skip ignored: request is already pending', '[LEROBOT]')),
-      }))
-      return
-    }
-    const session = get().recordSession
-    if (session.phase !== 'resetting') {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record reset skip ignored: reset is not pending', '[LEROBOT]')),
-      }))
-      return
-    }
-    if (!session.resetReady || session.returnOriginInFlight) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record reset skip ignored: work origin is not ready', '[LEROBOT]')),
-      }))
-      return
-    }
-    recordResetSkipInFlight = true
-    set((state) => ({ recordSession: { ...state.recordSession, startError: null } }))
-    void skipRecordResetApi()
-      .then((payload) => {
-        assertControlGeneration(get, generation)
-        const status = payload && typeof payload === 'object' && 'data' in payload ? payload.data as RecordStatusApi : {}
-        set((state) => ({
-          recording: true,
-          recordSession: {
-            ...state.recordSession,
-            ...recordProgressFromStatus(state.recordSession, status),
-            phase: 'recording',
-            phaseStartedAt: Date.now(),
-            recorderFps: typeof status.fps === 'number' ? status.fps : 30,
-            recorderFrameCount: 0,
-            recorderLateFrames: 0,
-            recorderElapsedS: 0,
-            recorderTotalS: state.recordSession.episodeTimeS,
-            resetPending: false,
-            resetReturnedSides: [],
-            resetReady: false,
-          },
-          logs: appendLog(state.logs, makeLog('INFO', '已跳过复位，开始下一条录制', '[LEROBOT]')),
-        }))
-      })
-      .catch((error) => {
-        // 只写日志时按钮看起来"没反应"；把后端拒绝原因留在复位面板上。
-        set((state) => ({
-          recording: false,
-          recordSession: { ...state.recordSession, startError: error instanceof Error ? error.message : String(error) },
-          logs: appendLog(state.logs, makeLog('ERROR', `record reset skip failed: ${String(error)}`, '[LEROBOT]')),
-        }))
-      })
-      .finally(() => {
-        recordResetSkipInFlight = false
-      })
-  },
-
-/** 发送或封装对应的后端命令。 */
-tareRecordForceSensors: () => {
-    void tareForceSensorsApi().then(() => {
-      set((state) => ({
-        recordSession: { ...state.recordSession, forceTareActive: true },
-        logs: appendLog(state.logs, makeLog('INFO', '力觉 Tare 请求已接受，等待传感器反馈', '[FORCE]')),
-      }))
-    }).catch((error) => {
-      set((state) => ({ logs: appendLog(state.logs, makeLog('ERROR', `力觉 Tare 失败：${String(error)}`, '[FORCE]')) }))
-    })
-  },
-
-/** 发送或封装对应的后端命令。 */
-toggleRecordClutch: () => {
-    if (rejectUnsafeControl(get, set)) return
-    const generation = get().controlSafety.generation
-    void toggleClutchApi().then(() => {
-      assertControlGeneration(get, generation)
-      set((state) => ({
-        clutchActive: !state.clutchActive,
-        logs: appendLog(state.logs, makeLog('INFO', `离合器${state.clutchActive ? '释放' : '切换'}`, '[HAL]')),
-      }))
-    }).catch((error) => {
-      set((state) => ({ logs: appendLog(state.logs, makeLog('ERROR', `离合请求失败：${String(error)}`, '[HAL]')) }))
-    })
-  },
-
-/** 设置当前流程的对应状态。 */
-setRecordSpeedMode: (mode) => {
-    void setRecordSpeedModeApi(mode).catch((error) => {
-      set((state) => ({ logs: appendLog(state.logs, makeLog('ERROR', `速度请求失败：${String(error)}`, '[HAL]')) }))
-    })
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        speedMode: mode,
-      },
-      recordSession: {
-        ...state.recordSession,
-        speedMode: mode,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', `遥操作速度切换为 ${speedModeText(mode)}`, '[HAL]')),
-    }))
-  },
-
-/** 发送或封装对应的后端命令。 */
-homeRecordArms: () => {
-    if (rejectRecordingOriginReturn(get, set)) return
-    if (rejectUnsafeControl(get, set)) return
-    const generation = get().controlSafety.generation
-    if (recordMotionOriginInFlight) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', 'record arms return-to-work-origin ignored: request is already pending', '[HAL]')),
-      }))
-      return
-    }
-    const snapshot = get()
-    const requiredSides: RecordResetSide[] = snapshot.recordSession.participation
-      ? snapshot.recordSession.participation.arms.map((side) => side === 'left' ? 'right' : 'left')
-      : normalizedRecordResetSides(snapshot.recordSession.resetRequiredSides, defaultRecordResetRequiredSides)
-    const blockedSide = requiredSides.find(
-      (side) => !motionSideReturnOriginReady(side, snapshot.frame.motionEnabled, snapshot.frame.motionAxisEnabled),
-    )
-    if (blockedSide) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', `${blockedSide} slave arm return-to-work-origin ignored: motion side is disabled`, '[HAL]')),
-      }))
-      return
-    }
-    recordMotionOriginInFlight = true
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        returnOriginInFlight: true,
-      },
-    }))
-    void (async () => {
-      try {
-        for (const side of requiredSides) {
-          assertControlGeneration(get, generation)
-          await returnMotionOriginSideApi(side)
-        }
-        assertControlGeneration(get, generation)
-        set((state) => ({
-          manualControl: {
-            ...state.manualControl,
-            axisOffsets: {},
-          },
-          recordSession: requiredSides.reduce(
-            (session, side) => ({
-              ...session,
-              ...returnedRecordResetState(session, side),
-            }),
-            state.recordSession,
-          ),
-          logs: appendLog(state.logs, makeLog('INFO', 'record arms returned to work origin', '[HAL]')),
-        }))
-      } catch (error) {
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('ERROR', `record arms return-to-work-origin failed: ${String(error)}`, '[HAL]')),
-        }))
-      } finally {
-        recordMotionOriginInFlight = false
-        set((state) => ({
-          recordSession: {
-            ...state.recordSession,
-            returnOriginInFlight: false,
-          },
-        }))
-      }
-    })()
-  },
-
-/** 描述当前方法的功能边界。 */
-returnRecordMotionOrigin: async (side) => {
-    if (rejectRecordingOriginReturn(get, set)) return
-    if (rejectUnsafeControl(get, set)) return
-    const generation = get().controlSafety.generation
-    const operatorLabel = operatorSideLabel(operatorSideForHardwareSide(side))
-    if (recordMotionOriginInFlight) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', `${operatorLabel} slave arm return-to-work-origin ignored: request is already pending`, '[HAL]')),
-      }))
-      return
-    }
-    const frame = get().frame
-    if (!motionSideReturnOriginReady(side, frame.motionEnabled, frame.motionAxisEnabled)) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('WARNING', `${operatorLabel} slave arm return-to-work-origin ignored: motion side is disabled`, '[HAL]')),
-      }))
-      return
-    }
-    recordMotionOriginInFlight = true
-    set((state) => ({
-      recordSession: {
-        ...state.recordSession,
-        returnOriginInFlight: true,
-      },
-    }))
-    try {
-      await returnMotionOriginSideApi(side)
-      assertControlGeneration(get, generation)
-      set((state) => ({
-        recordSession: {
-          ...state.recordSession,
-          ...returnedRecordResetState(state.recordSession, side),
-        },
-        logs: appendLog(state.logs, makeLog('INFO', `${operatorLabel} slave arm returned to work origin`, '[HAL]')),
-      }))
-    } catch (error) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('ERROR', `${operatorLabel} slave arm return-to-work-origin failed: ${String(error)}`, '[HAL]')),
-      }))
-    } finally {
-      recordMotionOriginInFlight = false
-      set((state) => ({
-        recordSession: {
-          ...state.recordSession,
-          returnOriginInFlight: false,
-        },
-      }))
-    }
-  },
 
 /** 鎻忚堪褰撳墠鏂规硶鐨勫姛鑳借竟鐣屻€?*/
 triggerEmergencyStop: () => {
@@ -2526,12 +1323,6 @@ triggerEmergencyStop: () => {
       controlSafety: { ...initialControlSafety(), generation, emergencyRequested: true, emergencyPending: true },
       recording: false,
       autoRunning: false,
-      clutchActive: false,
-      manualControl: { ...state.manualControl, replayingMemoryId: null, recording: false },
-      gripperCommand: {
-        left: { ...initialGripperCommandProgress(), requestId: ++_gripperCommandIdSeq },
-        right: { ...initialGripperCommandProgress(), requestId: ++_gripperCommandIdSeq },
-      },
       logPanelOpen: true,
       recordSession: {
         ...state.recordSession,
@@ -2547,31 +1338,7 @@ triggerEmergencyStop: () => {
       },
       logs: appendLog(state.logs, makeLog('ERROR', '操作员请求急停，禁止新运动；尚未确认硬件停止', '[SAFETY]')),
     }))
-    motionCommands.blockEnabling('操作员请求急停，使能请求已取消')
   },
-
-/** 删除对应数据并同步界面状态。 */
-clearRecordSession: () => {
-    recordResetSkipInFlight = false
-    set((state) => ({
-      recordSession: {
-        ...initialRecordSession,
-        datasetName: state.recordSession.datasetName,
-        task: state.recordSession.task,
-        targetEpisodes: state.recordSession.targetEpisodes,
-        episodeTimeS: state.recordSession.episodeTimeS,
-        resetTimeS: state.recordSession.resetTimeS,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', '录制采集会话状态已清空', '[LEROBOT]')),
-    }))
-  },
-
-/** 设置当前流程的对应状态。 */
-setClutchActive: (active) =>
-    set((state) => ({
-      clutchActive: active,
-      logs: appendLog(state.logs, makeLog(active ? 'INFO' : 'DEBUG', `Clutch ${active ? 'enabled' : 'released'}`, '[HAL]')),
-    })),
 
 /** 设置当前流程的对应状态。 */
 setAutoRunning: (running) => {
@@ -2642,606 +1409,6 @@ injectLog: (level, msg, channel) =>
       logs: appendLog(state.logs, makeLog(level, msg, channel)),
     })),
 
-/** 发送或封装对应的后端命令。 */
-sendBackendCommandLog: (level, msg, channel) => {
-    if (!mockMode) {
-      void sendSettingsLogCommand(channel ?? '[BACKEND]', msg, level).catch((error) => {
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('ERROR', `settings log command failed: ${String(error)}`, '[BACKEND]')),
-        }))
-      })
-      return
-    }
-    set((state) => ({
-      logs: appendLog(state.logs, makeLog(level, `${msg} · test fixture`, channel)),
-    }))
-  },
-
- /** 从后端读取对应数据。 */
- refreshHardwareStatus: async () => {
-    try {
-      const status = await fetchHardwareStatus()
-      set((state) => ({
-        diagnostics: diagnosticsFromHardwareStatus(state.diagnostics, status),
-        picoConnection: picoConnectionFromHardwareStatus(status) ?? state.picoConnection,
-        logs: appendLog(state.logs, makeLog('INFO', 'Real hardware status probe completed', '[BACKEND]')),
-      }))
-    } catch (error) {
-      set((state) => ({
-        logs: appendLog(state.logs, makeLog('ERROR', `hardware status fetch failed: ${String(error)}`, '[BACKEND]')),
-      }))
-    }
-  },
-
- /** 描述当前方法的功能边界。 */
- runDiagnostics: async () => {
-    set((state) => ({
-      diagnostics: state.diagnostics.map((item) => ({ ...item, status: item.status === 'pending' ? 'checking' : item.status })),
-    }))
-    await new Promise((resolve) => window.setTimeout(resolve, 600))
-    set((state) => ({
-      diagnostics: state.diagnostics.map((item) => {
-        if (!item.suspect) return { ...item, status: 'ok' }
-        if (item.key.includes('ati')) return { ...item, status: 'warn' }
-        return { ...item, status: 'pending' }
-      }),
-      logs: appendLog(state.logs, makeLog('INFO', 'Diagnostics completed with backend hardware markers', '[BACKEND]')),
-    }))
-  },
-
- /** 设置当前流程的对应状态。 */
- setPicoConnectionStatus: (state, message) => {
-    set({ picoConnection: { state, message, checkedAt: Date.now() } })
-  },
-
-/** Detect the active PC network path and accept the config already persisted by the backend. */
-autoConfigurePicoNetwork: async (picoIp) => {
-    const connectionGeneration = backendConnectionGeneration
-    const requestedPicoConfig = get().config.picoVision
-    const response = await autoConfigurePicoNetworkApi(picoIp)
-    const network = response.data?.network
-    const config = response.data?.config
-    if (!network || !config) throw new Error('PICO network detection returned an incomplete response')
-    if (connectionGeneration !== backendConnectionGeneration || get().config.picoVision !== requestedPicoConfig) return network
-    set((state) => ({
-      // 网络检测仅拥有 PICO 配置，不能回写旧响应中的运动、相机或存储参数。
-      config: { ...state.config, picoVision: normalizeConfig(config).picoVision },
-      picoNetworkInfo: network,
-      logs: appendLog(
-        state.logs,
-        makeLog(
-          'INFO',
-          `PICO network: ${network.interfaceAlias} IF ${network.ifIndex}, ${network.localIp}/${network.prefixLength}`,
-          '[CAMERA]',
-        ),
-      ),
-    }))
-    return network
-  },
-
-/** 描述当前方法的功能边界。 */
-updateConfig: (patch, confirmMappingSide) => {
-    const before = get().config
-    const draft = mergeConfig(before, patch)
-    if (mockMode) {
-      set({ config: draft })
-      return
-    }
-    const replayLimitsChanged = before.safety.replayTrackingLimitUm !== draft.safety.replayTrackingLimitUm
-      || before.safety.replayTrackingLimitDeg !== draft.safety.replayTrackingLimitDeg
-    void queueConfigSave((active) => rebaseConfigValue(before, draft, active) as AppConfig, !replayLimitsChanged, confirmMappingSide).catch((error) => {
-      set((state) => ({
-        configSaveError: error instanceof Error ? error.message : String(error),
-        logs: appendLog(state.logs, makeLog('ERROR', `settings save failed: ${String(error)}`, '[BACKEND]')),
-      }))
-    })
-  },
-
-  saveForceAxisSigns: async (side, signs) => {
-    const edit = (config: AppConfig) => {
-      const force = config.force
-      const axisSign = { ...force.axisSign, [side]: signs }
-      return { ...config, force: { ...force, axisSign } }
-    }
-    if (mockMode) {
-      const current = get().config
-      const next = edit(current)
-      if ([0, 2].some((axis) => signs[axis] !== current.force.axisSign[side][axis])) {
-        const compliance = current.force.compliance
-        next.force.compliance = { ...compliance, enabled: false, [side]: { ...compliance[side], mappingConfirmed: false } }
-      }
-      set({ config: next })
-      return
-    }
-    await queueConfigSave(edit, false)
-  },
-
-/** 描述当前方法的功能边界。 */
-saveParameterSnapshot: (scope, name) => {
-    if (!mockMode) {
-      const config = scope === 'all' ? cloneConfig(get().config) : makeMotionCardSnapshotConfig(get().config, scope)
-      void createParameterSnapshotApi(scope, name, config)
-        .then((response) => {
-          const data = response.data as { snapshots?: ParameterSnapshot[] } | undefined
-          if (data?.snapshots) set({ parameterSnapshots: data.snapshots })
-        })
-        .catch((error) => {
-          set((state) => ({
-            logs: appendLog(state.logs, makeLog('ERROR', `snapshot save failed: ${String(error)}`, '[BACKEND]')),
-          }))
-        })
-    }
-    set((state) => {
-      const snapshot: ParameterSnapshot = scope === 'all'
-        ? {
-            id: `${scope}-${Date.now()}`,
-            name,
-            createdAt: Date.now(),
-            scope,
-            config: cloneConfig(state.config),
-          }
-        : {
-            id: `${scope}-${Date.now()}`,
-            name,
-            createdAt: Date.now(),
-            scope,
-            config: makeMotionCardSnapshotConfig(state.config, scope),
-          }
-      const snapshots = [snapshot, ...state.parameterSnapshots].slice(0, 40)
-      persistParameterSnapshots(snapshots)
-      return {
-        parameterSnapshots: snapshots,
-        logs: appendLog(state.logs, makeLog('INFO', `${parameterSnapshotScopeLabel(scope)}快照已保存：${name}`, '[BACKEND]')),
-      }
-    })
-  },
-
-/** 应用对应配置或状态。 */
-applyParameterSnapshot: (id) => {
-    if (!mockMode) {
-      void queueSettingsWrite(async () => {
-        const response = await applyParameterSnapshotApi(id)
-        const data: { config?: AppConfig; snapshots?: ParameterSnapshot[] } | undefined = response.data
-        const patch: Partial<TelemetryStore> = {}
-        const active = data?.config && normalizeConfig(data.config)
-        if (active) patch.config = withPendingConfigEdits(active)
-        if (data?.snapshots) patch.parameterSnapshots = data.snapshots
-        if (Object.keys(patch).length > 0) set(patch)
-        return active
-      }).catch((error) => {
-        set((state) => ({
-          logs: appendLog(state.logs, makeLog('ERROR', `snapshot apply failed: ${String(error)}`, '[BACKEND]')),
-        }))
-      })
-      return
-    }
-    set((state) => {
-      const snapshot = state.parameterSnapshots.find((item) => item.id === id)
-      if (!snapshot) return state
-      const config = snapshot.scope === 'all'
-        ? cloneConfig(snapshot.config)
-        : applyMotionCardSnapshotConfig(state.config, snapshot.scope, snapshot.config)
-      if (snapshot.scope === 'all') {
-        for (const side of ['left', 'right'] as const) {
-          const previous = state.config.force.compliance[side]
-          const next = config.force.compliance[side]
-          if (!previous.mappingConfirmed || next.matrix.some((value, index) => value !== previous.matrix[index])) {
-            next.mappingConfirmed = false
-            config.force.compliance.enabled = false
-          }
-        }
-      }
-      return {
-        config,
-        logs: appendLog(state.logs, makeLog('INFO', `${parameterSnapshotScopeLabel(snapshot.scope)}快照已应用：${snapshot.name}`, '[BACKEND]')),
-      }
-    })
-  },
-
-/** 删除对应数据并同步界面状态。 */
-deleteParameterSnapshot: (id) => {
-    if (!mockMode) {
-      void deleteParameterSnapshotApi(id)
-        .then((response) => {
-          const data = response.data as { snapshots?: ParameterSnapshot[] } | undefined
-          if (data?.snapshots) set({ parameterSnapshots: data.snapshots })
-        })
-        .catch((error) => {
-          set((state) => ({
-            logs: appendLog(state.logs, makeLog('ERROR', `snapshot delete failed: ${String(error)}`, '[BACKEND]')),
-          }))
-        })
-    }
-    set((state) => {
-      const snapshots = state.parameterSnapshots.filter((item) => item.id !== id)
-      persistParameterSnapshots(snapshots)
-      return {
-        parameterSnapshots: snapshots,
-        logs: appendLog(state.logs, makeLog('INFO', '参数快照已删除', '[BACKEND]')),
-      }
-    })
-  },
-
-/** 描述当前方法的功能边界。 */
-selectManualAxis: (side, axis) =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        selectedSide: side,
-        selectedAxis: axis,
-      },
-    })),
-
-/** 设置当前流程的对应状态。 */
-setManualAxisStep: (unit, value) =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        [unit === 'um' ? 'axisStepUm' : 'axisStepDeg']: Math.max(0, value),
-      },
-    })),
-
-/** 设置当前流程的对应状态。 */
-setManualSpeedMode: (mode) =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        speedMode: mode,
-      },
-    })),
-
-/** 计算或执行手动控制的对应逻辑。 */
-issueManualAxisMove: (side, axis, direction) => {
-    if (rejectUnsafeControl(get, set)) return
-    const operatorLabel = operatorSideLabel(operatorSideForHardwareSide(side))
-    if (!mockMode) {
-      const state = get()
-      const axisIndex = manualAxisOrder.indexOf(axis)
-      if (state.frame.motionAxisEnabled?.[side]?.[axisIndex] !== true) {
-        set((current) => ({
-          logs: appendLog(current.logs, makeLog('WARNING', `${operatorLabel} ${axis} jog skipped: motion axis is disabled`, '[HAL]')),
-        }))
-        return
-      }
-      const rawStep = axisIndex < 3 ? state.manualControl.axisStepUm : state.manualControl.axisStepDeg
-      const speedMode = state.manualControl.speedMode
-      const step = clampManualAxisStep(state.config, side, axis, rawStep, speedMode)
-      const busyKey = manualAxisBusyKey(side, axis)
-      const now = Date.now()
-      const busyUntil = state.manualControl.axisBusyUntil[busyKey] ?? 0
-      if (busyUntil > now) {
-        // 前端本地节流只影响重复点击，真实安全边界仍由后端和硬件抽象层执行。
-        const remainingS = ((busyUntil - now) / 1000).toFixed(1)
-        set((current) => ({
-          logs: appendLog(
-            current.logs,
-            makeLog('WARNING', `${operatorLabel} ${axis} jog skipped: axis is still moving (${remainingS}s)`, '[HAL]'),
-          ),
-        }))
-        return
-      }
-      const lockUntil = now + manualAxisLockMs(state.config, side, axis, step, speedMode)
-      const effectiveDirection = manualAxisEffectiveDirection(side, axisIndex, direction)
-      // 先标记轴忙，避免网络往返期间再次发出同轴命令。
-      set((current) => ({
-        manualControl: {
-          ...current.manualControl,
-          selectedSide: side,
-          selectedAxis: axis,
-          axisBusyUntil: {
-            ...current.manualControl.axisBusyUntil,
-            [busyKey]: lockUntil,
-          },
-        },
-      }))
-      void manualAxisMoveApi(side, axis, effectiveDirection, step, speedMode)
-        .then(() => {
-          set((current) => ({
-            logs: appendLog(current.logs, makeLog('INFO', `${operatorLabel} ${axis} jog command accepted by HAL`, '[HAL]')),
-          }))
-        })
-        .catch((error) => {
-          set((current) => ({
-            manualControl: {
-              ...current.manualControl,
-              axisBusyUntil: {
-                ...current.manualControl.axisBusyUntil,
-                [busyKey]: Date.now() + 1000,
-              },
-            },
-            logs: appendLog(current.logs, makeLog('ERROR', `manual axis command failed: ${String(error)}`, '[HAL]')),
-          }))
-        })
-      return
-    }
-    set((state) => {
-      const axisIndex = manualAxisOrder.indexOf(axis)
-      if (axisIndex < 0) return state
-      const axisKey = manualAxisKeys[axisIndex]
-      const unit = axisIndex < 3 ? 'um' : '°'
-      const stateIndex = (side === 'left' ? 0 : 6) + axisIndex
-      const current = state.frame.jointPositions[stateIndex] ?? 0
-      const rawStep = unit === 'um' ? state.manualControl.axisStepUm : state.manualControl.axisStepDeg
-      const rawDelta = clampManualAxisStep(state.config, side, axis, rawStep, state.manualControl.speedMode)
-      const effectiveDirection = manualAxisEffectiveDirection(side, axisIndex, direction)
-      const limits = side === 'left' ? state.config.motion.leftSoftLimits[axisKey] : state.config.motion.rightSoftLimits[axisKey]
-      // 说明当前代码块的功能用途。
-      const nextPosition = clamp(current + rawDelta * effectiveDirection, limits.min, limits.max)
-      const appliedDelta = nextPosition - current
-      const offsetKey = `${side}-${axis}`
-      const nextManual = {
-        ...state.manualControl,
-        selectedSide: side,
-        selectedAxis: axis,
-        axisOffsets: {
-          ...state.manualControl.axisOffsets,
-          [offsetKey]: (state.manualControl.axisOffsets[offsetKey] ?? 0) + appliedDelta,
-        },
-      }
-      const action: ManualControlAction = {
-        id: ++_manualActionIdSeq,
-        type: 'arm-axis',
-        ts: Date.now(),
-        side,
-        axis,
-        delta: appliedDelta,
-        unit,
-        speedMode: state.manualControl.speedMode,
-        positionAfter: nextPosition,
-      }
-      const jointPositions = state.frame.jointPositions.map((value, index) => (index === stateIndex ? nextPosition : value))
-      return {
-        manualControl: appendManualAction(nextManual, action),
-        frame: { ...state.frame, jointPositions },
-        logs: appendLog(
-          state.logs,
-            makeLog(
-              'INFO',
-              `${operatorLabel} ${axis} ${appliedDelta >= 0 ? '+' : ''}${appliedDelta.toFixed(unit === 'um' ? 1 : 3)}${unit} · ${speedModeText(state.manualControl.speedMode)} · test fixture`,
-              '[HAL]',
-            ),
-        ),
-      }
-    })
-  },
-
-/** 计算或执行手动控制的对应逻辑。 */
-issueManualGripperMove: (side, command, targetMm) => {
-    if (command !== 'stop' && command !== 'disable' && rejectUnsafeControl(get, set)) return
-    const operatorSide = operatorSideForHardwareSide(side)
-    const operatorLabel = operatorSideLabel(operatorSide)
-    const operatorGripperLabel = operatorSide === 'left' ? '左夹爪' : '右夹爪'
-    const gripperRequestId = ++_gripperCommandIdSeq
-    const setGripperProgress = (
-      phase: GripperCommandProgress['phase'],
-      message = '',
-      patchCommand: ManualGripperCommand | null = command,
-    ) => {
-      set((current) => ({
-        gripperCommand: {
-          ...current.gripperCommand,
-          [side]: { phase, command: patchCommand, requestId: gripperRequestId, message },
-        },
-      }))
-    }
-    if (!mockMode) {
-      const enabledKey = side === 'left' ? 'leftEnabled' : 'rightEnabled'
-      const previousEnabled = Boolean(get().config.gripper[enabledKey])
-      // 请求启停写入配置标志；命令进度单独跟踪，不把 API 接受写成设备已使能。
-      if (command === 'enable' || command === 'disable') {
-        set((current) => ({
-          config: {
-            ...current.config,
-            gripper: {
-              ...current.config.gripper,
-              [enabledKey]: command === 'enable',
-            },
-          },
-        }))
-      }
-      setGripperProgress('sending')
-      void gripperCommandApi(side, command, targetMm, get().config.gripper.commandForceLimitN)
-        .then(() => {
-          if (get().gripperCommand[side].requestId !== gripperRequestId) return
-          setGripperProgress('accepted', `${operatorLabel}夹爪${command === 'enable' ? '使能' : command === 'disable' ? '断使能' : command === 'open' ? '打开' : command === 'close' ? '闭合' : command === 'home' ? '回零' : command === 'target' ? '目标' : command === 'stop' ? '停止' : ''}命令已接受`)
-          set((current) => ({
-            logs: appendLog(current.logs, makeLog('INFO', `${operatorLabel} gripper ${command} accepted by backend`, '[GRIPPER]')),
-          }))
-          if (command === 'enable' || command === 'disable') {
-            const configAtRefresh = get().config
-            void fetchConfig()
-              .then((config) => {
-                // 全量回读只归属当前请求，不能覆盖期间另一侧命令或配置更新。
-                if (get().gripperCommand[side].requestId !== gripperRequestId || get().config !== configAtRefresh) return
-                set({ config: normalizeConfig(config) })
-              })
-              .catch(() => undefined)
-          }
-        })
-        .catch((error) => {
-          if (get().gripperCommand[side].requestId !== gripperRequestId) return
-          setGripperProgress('failed', `命令失败：${error instanceof Error ? error.message : String(error)}`)
-          set((current) => ({
-            config: command === 'enable' || command === 'disable'
-              ? {
-                  ...current.config,
-                  gripper: {
-                    ...current.config.gripper,
-                    [enabledKey]: previousEnabled,
-                  },
-                }
-              : current.config,
-            logs: appendLog(current.logs, makeLog('ERROR', `gripper command failed: ${String(error)}`, '[GRIPPER]')),
-          }))
-        })
-      return
-    }
-    // 模拟路径也经过 sending，避免 UI 把本地 fixture 直接当成已接受。
-    setGripperProgress('sending')
-    set((state) => {
-      const enabledKey = side === 'left' ? 'leftEnabled' : 'rightEnabled'
-      const targetKey = side === 'left' ? 'targetLeftMm' : 'targetRightMm'
-      const currentTarget = state.config.gripper[targetKey]
-      const commandTarget =
-        command === 'open'
-          ? state.config.gripper.strokeMm
-          : command === 'close' || command === 'home'
-            ? 0
-            : command === 'target'
-              ? clamp(targetMm ?? currentTarget, 0, state.config.gripper.strokeMm)
-              : currentTarget
-      const nextEnabled = command === 'enable' ? true : command === 'disable' ? false : state.config.gripper[enabledKey]
-      const nextConfig = {
-        ...state.config,
-        gripper: {
-          ...state.config.gripper,
-          [enabledKey]: nextEnabled,
-          [targetKey]: commandTarget,
-        },
-      }
-      const action: ManualControlAction = {
-        id: ++_manualActionIdSeq,
-        type: 'gripper',
-        ts: Date.now(),
-        side,
-        command,
-        targetMm: commandTarget,
-        forceLimitN: state.config.gripper.commandForceLimitN,
-        enabled: nextEnabled,
-      }
-      const nextManual = appendManualAction(state.manualControl, action)
-      const commandText: Record<ManualGripperCommand, string> = {
-        enable: '使能',
-        disable: '断使能',
-        open: '打开',
-        close: '闭合',
-        home: '回零',
-        target: `目标 ${commandTarget.toFixed(1)}mm`,
-        stop: '停止',
-      }
-      return {
-        config: nextConfig,
-        manualControl: nextManual,
-        logs: appendLog(state.logs, makeLog('INFO', `${operatorGripperLabel} ${commandText[command]} · gripper test fixture`, '[GRIPPER]')),
-      }
-    })
-    setTimeout(() => {
-      if (get().gripperCommand[side].requestId === gripperRequestId) {
-        setGripperProgress('accepted', '模拟命令已接受')
-      }
-    }, 0)
-  },
-
-/** 启动对应流程。 */
-startManualRecording: () =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        recording: true,
-        recordingStartedAt: Date.now(),
-        draftActions: [],
-      },
-      logs: appendLog(state.logs, makeLog('INFO', 'Manual action recording started', '[HAL]')),
-    })),
-
-/** 停止对应流程。 */
-stopManualRecording: () =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        recording: false,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', 'Manual action recording stopped', '[HAL]')),
-    })),
-
-/** 描述当前方法的功能边界。 */
-saveManualMemory: (name) =>
-    set((state) => {
-      const actions = state.manualControl.draftActions
-      if (actions.length === 0) {
-        return {
-          logs: appendLog(state.logs, makeLog('WARNING', 'Manual memory save skipped: no recorded actions', '[HAL]')),
-        }
-      }
-      const createdAt = Date.now()
-      const firstTs = actions[0]?.ts ?? createdAt
-      const lastTs = actions.at(-1)?.ts ?? createdAt
-      const memory = {
-        id: ++_manualMemoryIdSeq,
-        name: name?.trim() || `动作记忆 ${state.manualControl.memories.length + 1}`,
-        createdAt,
-        durationMs: Math.max(0, lastTs - firstTs),
-        actions,
-      }
-      return {
-        manualControl: {
-          ...state.manualControl,
-          recording: false,
-          recordingStartedAt: null,
-          draftActions: [],
-          memories: [memory, ...state.manualControl.memories].slice(0, 12),
-        },
-        logs: appendLog(state.logs, makeLog('INFO', `Manual memory saved: ${memory.name}, ${actions.length} actions`, '[HAL]')),
-      }
-    }),
-
-/** 描述当前方法的功能边界。 */
-replayManualMemory: (id) => {
-    if (rejectUnsafeControl(get, set)) return
-    set((state) => {
-      const memory = state.manualControl.memories.find((item) => item.id === id)
-      if (!memory) return state
-      return {
-        manualControl: {
-          ...state.manualControl,
-          replayingMemoryId: id,
-        },
-        logs: appendLog(state.logs, makeLog('INFO', `Manual memory replay queued: ${memory.name} (${memory.actions.length} actions)`, '[HAL]')),
-      }
-    })
-  },
-
-/** 停止对应流程。 */
-pauseManualReplay: () =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        replayingMemoryId: null,
-      },
-      logs: appendLog(state.logs, makeLog('WARNING', 'Manual memory replay paused', '[HAL]')),
-    })),
-
-/** 删除对应数据并同步界面状态。 */
-deleteManualMemory: (id) =>
-    set((state) => ({
-      manualControl: {
-        ...state.manualControl,
-        memories: state.manualControl.memories.filter((item) => item.id !== id),
-        replayingMemoryId: state.manualControl.replayingMemoryId === id ? null : state.manualControl.replayingMemoryId,
-      },
-      logs: appendLog(state.logs, makeLog('INFO', 'Manual memory deleted', '[HAL]')),
-    })),
-
-/** 描述当前方法的功能边界。 */
-closeQualityReport: () => set({ qualityReport: null }),
 }))
 
-const motionCommands = createMotionCommandController(
-  useTelemetryStore.getState,
-  (side, command) => useTelemetryStore.setState((state) => ({
-    motionCommand: { ...state.motionCommand, [side]: command },
-    ...(state.motionCommand[side].phase !== command.phase && command.phase !== 'idle' ? {
-      logs: appendLog(state.logs, makeLog(
-        command.phase === 'failed' ? 'ERROR' : command.phase === 'timeout' ? 'WARNING' : 'INFO',
-        `${operatorSideLabel(operatorSideForHardwareSide(side))}：${command.message}`,
-        '[HAL]',
-      )),
-    } : {}),
-  })),
-  (side, enabled) => enabled ? enableMotionSide(side) : disableMotionSide(side),
-  () => controlSafetyBlockReason(useTelemetryStore.getState(), false),
-)
 
-installControlCommandGuard(() => controlSafetyBlockReason(useTelemetryStore.getState(), !mockMode))
-installForceSelfCheckGuard(() => forceSelfCheckBlockReason(useTelemetryStore.getState(), !mockMode))
-installControlSessionProvider(() => useTelemetryStore.getState().controlLease.sessionId)

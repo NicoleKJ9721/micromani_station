@@ -1348,3 +1348,12 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - **旧硬件文字**：录制页相机标签改读 `/api/config` 的 camera_info（分辨率 · 帧率 · 是否录制，未接入的相机显示“未接入”），不再写死“4K · 60 fps”“IMX335”；数据集页相机型号改为 UVC / TD-D 4K；总览页臂卡的芯片列宽调整，夹爪“开口 · 温度”不再被截断。
 - vitest 359 passed，lint 通过；pytest 261 passed（少的是 test_compat）。
 - 至此 B-35 五-E 第 1–5 步完成。
+
+### [2026-12-06] `[Opus 5.5]` Round 34：前端 store / api 瘦身（B-35 收尾）
+
+- 背景：第 5 步后，`stores/telemetry.ts` 里旧平台的录制会话、主手、手动运动、夹爪、参数快照、Hub 等动作已无页面调用（新页面全部直接调原生接口），只剩死代码和为它们写的用例。
+- `stores/telemetry.ts` 3247 → 1414 行；`api/index.ts` 953 → 431 行。删掉的 store 动作：录制会话一套（startRecordSession / saveRecordEpisode / discardRecordEpisode / finishRecordSession / 质检报告 / 复位倒计时 / 参与侧 / 目标条数等）、手动运动与动作记忆（issueManualAxisMove / setMotionEnabled / homeRecordArms / returnRecordMotionOrigin / save|replay|deleteManualMemory 等）、夹爪（issueManualGripperMove）、离合与档位（toggleRecordClutch / setRecordSpeedMode / setClutchActive）、参数快照与配置写回（updateConfig / save|apply|deleteParameterSnapshot）、去皮、力方向、PICO 网络、硬件探测、诊断、sendBackendCommandLog。
+- 保留：遥测 / 原生快照接入、日志、观察者模式、控制租约、急停与确认安全态（triggerEmergencyStop / acknowledgeSafety 及其门闩、超时、迟到响应保护）、自动页开关、mock。
+- 同步删除只服务旧动作的模块：stores/motionCommands.ts、gripperDisplay.ts、manualMotionLimits.ts、manualSpeed.ts、motionReturnReady.ts 及对应用例；utils/controlSafety.ts 去掉旧动作的门控分支。
+- 急停用例：删掉的 12 个里，两个核心行为补回（发送失败保留门闩且不伪造已停反馈、仍可再次急停；失败后页面重载仍保留急停意图），其余对应的旧动作已不存在。
+- 验证：tsc、lint 通过；vitest 228 passed；模拟站真实页面上点“全局急停”→ safety 进入 ESTOP_LATCHED → 点“确认安全态”→ 回到 READY。

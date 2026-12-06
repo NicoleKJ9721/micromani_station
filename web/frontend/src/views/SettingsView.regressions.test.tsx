@@ -1,26 +1,19 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
-import * as api from '../api'
 import { defaultConfig } from '../data'
 import { useTelemetryStore } from '../stores/telemetry'
 import { initialControlSafety } from '../utils/controlSafety'
 import { SettingsView } from './SettingsView'
 
 const initialFrame = structuredClone(useTelemetryStore.getState().frame)
-const snapshotActions = {
-  applyParameterSnapshot: useTelemetryStore.getState().applyParameterSnapshot,
-  deleteParameterSnapshot: useTelemetryStore.getState().deleteParameterSnapshot,
-}
 
 beforeEach(() => {
-  vi.spyOn(api, 'fetchMotionOrigin').mockResolvedValue({ ok: true, data: { origin: defaultConfig.motion.origin } })
   useTelemetryStore.setState({
     config: structuredClone(defaultConfig), frame: structuredClone(initialFrame),
-    history: [], logs: [], parameterSnapshots: [],
+    history: [], logs: [],
     controlSafety: initialControlSafety(),
     telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
-    ...snapshotActions,
   })
 })
 
@@ -28,7 +21,6 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
-  useTelemetryStore.setState(snapshotActions)
   window.localStorage.clear()
 })
 

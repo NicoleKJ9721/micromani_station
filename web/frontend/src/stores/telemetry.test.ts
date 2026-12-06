@@ -3,10 +3,9 @@
  * 职责：验证配置默认值迁移、相机绑定和候选 HAL 二进制诊断提示。
  * 全局阅读顺序与关联文件：docs/CODE_READING_GUIDE.md；逐文件目录：docs/SOURCE_INDEX.md。
  */
-import { describe, expect, it, vi } from 'vitest'
-import * as api from '../api'
+import { describe, expect, it } from 'vitest'
 import { defaultConfig, defaultDiagnostics } from '../data'
-import { diagnosticsFromHardwareStatus, normalizeConfig, useTelemetryStore } from './telemetry'
+import { diagnosticsFromHardwareStatus, normalizeConfig } from './telemetry'
 
 describe('telemetry config normalization', () => {
   it('恢复顶部序列号时保留自定义腕部绑定，且不修改输入', () => {
@@ -124,38 +123,3 @@ describe('hardware diagnostics', () => {
   })
 })
 
-describe('PICO network auto configuration', () => {
-  it('replaces the local settings state with the backend-persisted detection result', async () => {
-    const detectedConfig = structuredClone(defaultConfig)
-    detectedConfig.picoVision.ip = '10.90.140.22'
-    detectedConfig.picoVision.gateway = '10.90.0.1'
-    detectedConfig.picoVision.ifIndex = 13
-    vi.spyOn(api, 'autoConfigurePicoNetwork').mockResolvedValue({
-      ok: true,
-      data: {
-        network: {
-          ifIndex: 13,
-          gateway: '10.90.0.1',
-          localIp: '10.90.1.42',
-          interfaceAlias: 'Ethernet',
-          prefixLength: 17,
-          selection: 'related-address',
-          changed: true,
-        },
-        config: detectedConfig,
-      },
-      ts: Date.now(),
-    })
-
-    const network = await useTelemetryStore.getState().autoConfigurePicoNetwork()
-
-    expect(network.interfaceAlias).toBe('Ethernet')
-    expect(useTelemetryStore.getState().config.picoVision).toMatchObject({
-      ip: '10.90.140.22',
-      gateway: '10.90.0.1',
-      ifIndex: 13,
-    })
-    vi.restoreAllMocks()
-    useTelemetryStore.setState({ config: structuredClone(defaultConfig) })
-  })
-})

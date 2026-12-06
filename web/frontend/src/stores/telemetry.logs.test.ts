@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LogEntry } from '../types'
 
 let store: typeof import('./telemetry').useTelemetryStore
-let api: typeof import('../api')
 
 class Socket {
   static instances: Socket[] = []
@@ -32,7 +31,6 @@ beforeEach(async () => {
   Socket.instances = []
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
-  api = await import('../api')
   store = (await import('./telemetry')).useTelemetryStore
 })
 
@@ -92,42 +90,3 @@ describe('日志摄入去重', () => {
   })
 })
 
-describe('设置操作日志来源', () => {
-  it('真实模式等待后端回传，不先写一份带backend command后缀的副本', async () => {
-    const socket = connect()
-    const request = vi.spyOn(api, 'sendSettingsLogCommand').mockResolvedValue({ ok: true, data: {}, ts: 1000 })
-    const before = store.getState().logs
-    store.getState().sendBackendCommandLog('INFO', '配置已保存并应用', '[HAL]')
-    expect(request).toHaveBeenCalledWith('[HAL]', '配置已保存并应用', 'INFO')
-    expect(store.getState().logs).toBe(before)
-    await Promise.resolve()
-    const returned = log({ channel: '[HAL]' })
-    socket.emitLog(returned)
-    expect(store.getState().logs).toEqual([...before, returned])
-  })
-
-  it('请求失败仍产生本地ERROR，不写入尚未由后端记录的成功日志', async () => {
-    vi.spyOn(api, 'sendSettingsLogCommand').mockRejectedValue(new Error('网络不可用'))
-    const before = store.getState().logs
-    store.getState().sendBackendCommandLog('INFO', '配置已保存并应用', '[HAL]')
-    await Promise.resolve()
-    expect(store.getState().logs).toHaveLength(before.length + 1)
-    expect(store.getState().logs.at(-1)).toMatchObject({
-      level: 'ERROR', channel: '[BACKEND]', msg: 'settings log command failed: Error: 网络不可用',
-    })
-  })
-
-  it('测试模式仍直接显示本地日志，不请求后端', async () => {
-    vi.resetModules()
-    vi.stubEnv('MODE', 'test')
-    api = await import('../api')
-    store = (await import('./telemetry')).useTelemetryStore
-    const request = vi.spyOn(api, 'sendSettingsLogCommand')
-    store.getState().sendBackendCommandLog('INFO', '配置已保存并应用', '[HAL]')
-    expect(store.getState().logs.at(-1)).toMatchObject({
-      level: 'INFO', channel: '[HAL]', msg: '配置已保存并应用 · test fixture',
-    })
-    expect(request).not.toHaveBeenCalled()
-    expect(fetch).not.toHaveBeenCalled()
-  })
-})

@@ -1,7 +1,13 @@
 import { hardwareChannelLabel, operatorSideForHardwareSide, operatorSideLabel } from '../data'
-import { motionTelemetryIsLive } from '../stores/motionCommands'
+import { telemetryStaleAfterMs } from '../hardwareStatus'
 import type { TelemetryFrame, TelemetryLinkStatus } from '../types'
 import { controlLeaseBlockReason, type ControlLeaseState } from '../stores/controlLease'
+
+/** 遥测是否新鲜（原 stores/motionCommands，B-35 瘦身后移到这里）。 */
+function motionTelemetryIsLive(frame: Pick<TelemetryFrame, 'wsOk' | 'halOk'>, link: TelemetryLinkStatus) {
+  return link.state === 'live' && frame.wsOk && frame.halOk
+    && link.lastFrameReceivedAt !== null && Date.now() - link.lastFrameReceivedAt <= telemetryStaleAfterMs
+}
 
 export interface ControlSafetyState {
   generation: number
