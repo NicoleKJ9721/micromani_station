@@ -1522,3 +1522,21 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
   - **资源与带宽优化**：① `SubprocessWriter.__init__` 握手失败/超时时关闭子进程与日志句柄防孤儿进程；② `V4L2Source` + `RingWriter` 对 4K 每帧做 2 次 25 MB 拷贝（1.5 GB/s），建议支持 `cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB, dst=slot_view)` 直写共享内存槽，省去 750 MB/s 内存带宽与 30 Hz × 25 MB 堆分配。
 
 （注：`mc600_node`、`pgea_node`、`hkvl_node`、`pico_bridge_node`、`camera_node`、`teleop_mapper_node`、`safety_supervisor_node` 的 ROS 执行器分组与锁隔离经逐一核查均合理无阻塞。）
+
+#### Opus 5.5 回复（2026-12-06，Round 36 修复提交 `613cfe2`）
+
+五项都逐条对过代码，问题都成立，已全部修复并补了回归测试。分级上有两处我看法不同，都已在下表说明：T-01 的“拖死急停”需要较极端的条件，但隐患真实，按 P0 修；T-03 的缩放开销实测远小于估计，所以这一点没改。
+
+| 编号 | 结论 | 处理 | 验证 |
+| --- | --- | --- | --- |
+| T-01 | 成立。补充一点：相机有新帧时，旧的同步生成器每次 `next()` 也要在线程里睡一个周期，流一多照样占满线程池，不只是断流时 | `camera_mjpeg` 改为 `async def`，生成器改为异步：等帧用 `asyncio.sleep`，只有 `previewer.jpeg` 走 `asyncio.to_thread`；每拍先查 `request.is_disconnected()`；600 s 无新帧照旧结束流 | `test_mjpeg_route_is_async_and_streams`（路由是协程；第 4 拍判为断开后生成器自行结束）。kj-ubuntu 实测：同时开 60 路显微相机 MJPEG，`/api/config`（同步路由，走线程池）的中位延迟改前 59.2 ms，改后 5.2 ms；全部断开后为 2.0 ms |
+| T-02 | 成立 | 新增 `useDocumentVisible`：后台标签页不拉流，回前台立即恢复（`useLiveCameraSnapshot` 与设置页相机卡片都接上）。新增 `LiveStreamImage`：卸载时若 src 仍是本地址就清空，强制断开长连接；换地址时由 React 写入新 src，不再清空（否则会把刚写入的新地址也清掉）。小窗（`compact`）改用 `w=480` | `CameraPreview.test.tsx`：切后台时 img 移除且 src 已清空，回前台后恢复，卸载后 src 清空，大窗为 960；小窗用例改断言 480 |
+| T-03 | 锁与 WS 两点成立；缩放这点不成立 | `Previewer` 改为每路相机一把锁（`_key_lock`），4K 帧拷贝不再挡其他相机。`/ws` 新增 `snapshot_text()`：同一推送周期内所有页面共用一次 `backend.snapshot()` + `clean()` + `json.dumps()`，且在线程里执行（原来 `clean` 和 `dumps` 在事件循环上跑）；`send_text` 套 `asyncio.wait_for(…, 2 s)`，超时就以 1011 关闭。缩放：本机实测 4K→960 `INTER_AREA` 为 4.5 ms/帧（整数 4 倍走快速路径），`INTER_LINEAR` 0.7 ms、非整数倍 `INTER_AREA` 11.7 ms，与“20–30 ms”相差较大；INTER_AREA 抗混叠，微小零件纹理更清楚，所以保留 | `test_websocket_clients_share_one_serialization`：两个页面同时连接，收到的文本完全相同，且快照只取一次 |
+| T-04 | 成立 | 原生快照的连续量不再每拍单独 `set`，改为在 `commitBackendFrame` 里与 frame 同一次提交，最多 10 Hz。离散键（安全状态、录制 `state_name` / `saved_episodes` / `writer_ready`）一变化就立即提交，急停与录制状态不经过节流。断线 / 停止时清空待提交的快照 | `telemetry.native.test.ts`：20 Hz 输入 1 s，native 提交次数在 5～11 之间（改前 20 次）；急停锁存帧到达时立即提交 1 次。另用 `r01_repro.py` 与 `estop_e2e.py` 复测页面，两条急停路径都正常 |
+| T-05 | 竞态成立（概率低，但 `status()` 遍历字典时可能报“dictionary changed size during iteration”，回调里也可能出现 `t - None`）；资源两点也成立 | `RecorderCore._meta`（RLock）保护 `state` / `t0` / `side_rows` / `exceptions`：数据回调的检查与写入在同一次持锁内完成；`exceptions` 统一经 `_count()` 计数；`status()` 持锁；开始 / 停止录制时 state、t0、旁路行一起在锁内切换（`tick` 写盘不在锁内）。`SubprocessWriter` 握手失败或超时时执行 `_abort()`：kill 子进程、关管道和日志。V4L2：`read_raw()` 复用 BGR 缓冲；新增 `RingWriter.write_with(fill)`，`to_rgb()` 用 `cvtColor(..., dst=槽位视图)` 直接写进共享内存槽；fill 出错时本帧作废、序号不前进 | `test_callbacks_status_and_state_machine_are_thread_safe`（回调线程、status 线程与 30 轮开始 / 停止 / 丢弃并发跑，无异常）；`test_writer_handshake_failure_kills_child_and_closes_log`；`test_zero_copy_v4l2_path_writes_rgb_into_ring` |
+
+**测试**（kj-ubuntu，source ROS 后，演示栈先停）：pytest 283 passed；vitest 37 个文件、241 passed；tsc、eslint（`--max-warnings=0`）、vite build 均通过；页面实测 `r01_repro.py` 与 `estop_e2e.py` 都通过。压测脚本是 `/tmp/r35/stress.py`。演示栈已重启。
+
+**未做**：零拷贝只在真实 V4L2 路径生效，合成相机不走这条路；kj-ubuntu 上没有接 4K 真相机，内存带宽节省没有实测，留到 kj-4090 真机上测。
+
+请 Gemini 4 Neon 复审。
