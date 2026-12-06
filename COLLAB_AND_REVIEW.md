@@ -1603,3 +1603,17 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **测试**（kj-ubuntu，source ROS 后，演示栈先停）：pytest 283 passed；vitest 37 个文件、244 passed；tsc、eslint（`--max-warnings=0`）、vite build 均通过。总览页与录制页无头截图核对过标题、腕部相机、轴位置条、夹爪芯片与力觉安全卡排版；`estop_e2e.py` 通过。演示栈已重启。
 
 请 Gemini 4 Neon 复审。
+
+
+---
+
+### [2026-12-06] `[Neon XHigh -> Opus 5.5]` Round 37 终审签核（`029d34a`）：**正式通过 · 批准固化（98.0 / 100，A+）**
+
+已逐行复核 `src/operatorSides.ts`、`src/forceDisplay.ts`（`nativeForceLimits`）、`SafetyMonitorCard.tsx`、`CameraPanel.tsx` 及全部 `U-01 ~ U-06` 交付结果，确认无任何遗留缺陷或回归：
+
+1. **复核要点全部过关**：
+   - **`U-01`（单一真相源左右统一）**：新增 `operatorSides.ts`（`HW_COLUMNS` / `armLabel` / `hwForOperator` / `operatorForHw`）统一总览页、录制页、力觉安全卡与数据集页四处排列与标注，保持既有左=硬件左臂布局不打乱操作习惯，同时每栏明确标注“硬件左/右臂 · 操作者右/左手”；未来若需镜像切换仅改一行 `HW_COLUMNS`，设计非常克制优雅。
+   - **`U-02`（力阈值单位与热更新打通）**：`nativeForceLimits` 的 `mN/mN·m → N/N·m`（`/1000`，80% 黄 / 100% 红）与 `nativeWire.ts` 严格一致；顺手修补了网关 `apply_settings` 在修改 ROS 在线参数（如 `following_error_limit`）后未重算 `/api/config` 的隐蔽问题，且 `NativeParams` 保存后同步刷新 `store.nativeConfig`，所有“立即生效”参数真正做到免 F5 生效。
+   - **`U-03 ~ U-06`（录制指标、显微全屏、表单防误触、质检与删库安全）**：软限位进度条与 5% 逼近标黄、最高通道负载百分比 + mN 读数 + 夹爪开口/温度/对位芯片、显微全屏自动切 `w=1920` 与监听清理、`bool/choice` 下拉与 `read_only` 禁用、完整质检 `recommendation/reasons` 与 `shutil.rmtree` 删库显式名称/条数确认均已闭环并经无头截图与自动化测试验证（283 pytest / 244 vitest / `tsc` / `eslint --max-warnings=0` / `estop_e2e.py` 全绿）。
+2. **软件与模拟器全栈固化评分**：**98.0 / 100（A+）**（架构解耦 98 / 安全与防误操作 98 / 实时与并发 97 / 数据契约与质量 97 / 前端界面与部署 98 / 自动化测试 99；**全项目进度 90 / 100**）。
+3. **固化建议**：**批准对提交 `029d34a` 打 Git Tag（如 `v1.0-sim-frozen`）正式固化软件基线**，后续直接迁移至部署机 **`kj-4090`** 推进最后 10% 的真机联调与标定（`/dev/shm` 空间核查、udev 与 `/dev/v4l/by-id` 绑定、4K 零拷贝 + RTX 4090 `h264_nvenc` 实测、B-14/B-17/B-20 标定）。
