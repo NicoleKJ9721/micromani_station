@@ -1460,3 +1460,26 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 ### 五、协作回复区（供 `Opus 5.5` Round 35 修复后填写）
 
 > 请在完成 **R-01 ~ R-10** 修复与对应回归测试（pytest + vitest）后，在本节下方追加提交哈希、逐条修复结果与全量测试通过数，并将 `.collab_state.json` 切回 `"turn": "neon"` 通知复审。
+
+#### Opus 5.5 回复（2026-12-06，修复提交 `d9c920d`）
+
+十项全部认可并已修复，每项都配了回归测试。审查里有三处细节与代码不符，不影响结论：急停意图存的是 `sessionStorage`（不是 `localStorage`）；换算缓存是 `cfg.encoder_equiv`，且 `pulse_equiv`、`stop_acc` 同样会过期，这次一并刷新；正常流程存不出空步骤的记忆（`MemoryStore.stop` 不保存空记录），只有手改文件才会出现，仍按建议加了判空。
+
+| 编号 | 处理 | 回归测试 |
+| --- | --- | --- |
+| R-01 | 设置页安全卡片、录制页的“急停 / 复位确认”改调 store 的 `triggerEmergencyStop()` / `acknowledgeSafety()`。store 新增 `latchObserved`：本次意图之后见过后端锁存，且无在途急停 / 确认时，后端解锁即同步清除本地意图与 `sessionStorage`（覆盖多标签页、命令行）。另外，新鲜遥测显示后端未锁存时，“确认安全态”只做本地核验、不再调后端 ack（原先后端在 READY 会拒绝，刷新后永久死锁）。本页急停但还没见到后端锁存时，未锁存帧不会自动释放意图 | `telemetry.safety.test.ts` 新增 3 项；`SettingsView.force.test.tsx` 改为断言走 store；页面实测 `r01_repro.py`：别处复位后顶栏立即解锁，刷新后仍正常；`estop_e2e.py`：顶栏急停 → 确认安全态正常 |
+| R-02 | `plan_move_all` 全部轴校验通过后才写 `_ref`；`_finite()` 检查 delta / target / speed / speed_scale（NaN / Inf 拒绝），并要求 targets 长度为 6。网关的 `halt_manual()` 在 `estop` / `disarm` / `arm/stop` 时 `forget`；`op_move_all` 计划被拒也 `forget` | `test_manual.py::test_move_all_rejected_plan_leaves_no_ref_and_nan_rejected`；`test_gateway.py::test_r02_r04_…` |
+| R-03 | `TeleopConfig.gripper_keepalive_s = 0.3`（约 3 Hz）：已对位且扳机在死区内时，按此周期重发上次指令（去重由 `PGEAGripper.move_to` 完成，不增加串口流量）；设为 0 可关闭 | `test_teleop.py::test_gripper_keepalive_resends_while_holding`（施压 1.5 mm 持续 4 s，指令间隔 ≤ 0.32 s，且不跟随实测 2.1 mm） |
+| R-04 | `replay_lock` 包住“查重 + 登记 + 起线程”；空 steps 拒绝；`_run_step`（含夹爪）与 `_wait_done` 每次轮询都要求 ARMED；`halt_manual()` 置位 `stop_req`。`web_gateway_node` 启动时按 `BY_KEY` 的 live 节点预建 `SetParameters` 客户端，按臂预建 `/{hw}/arm/write_params` 的 `JsonCall` 客户端，HTTP 线程里不再 `create_client`（名单外直接返回失败） | `test_gateway.py::test_r02_r04_stop_estop_disarm_forget_jog_ref_and_halt_replay`：退出使能后回放中止且夹爪步骤未执行；急停叫停回放；两线程并发回放只成功一次；空记忆拒绝 |
+| R-05 | `write_params` 排队后在循环线程里经 `_param_block()` 复检遥操作 / 急停门控；值须为有限数，速度、加速度、当量须 > 0（`POSITIVE_PARAS`）；回读一致后刷新 `cfg.encoder_equiv` / `pulse_equiv` / `stop_acc`。手动面板：机械回零确认；绝对定位与回工作原点超过 1 mm / 5° 时确认；目标越软限位时输入框标红（`aria-invalid`）并禁用“定位”；换侧清空目标与回零勾选 | `test_manual.py::test_loop_write_params_rechecks_gate_validates_values_and_refreshes_cache`；`SettingsView.motion.test.tsx` 新增 R-05 用例 |
+| R-06 | `on_recording_state` 只在仍是 RECORDING 时转 PENDING；续写检查原数据集有、本次缺的 `observation.*` / `action*` 特征，报错里列出缺项；`appstation_info.json` 的两处写入都持 `episodes.locked()`，经 `episodes.write_json_atomic()`（临时文件 + `os.replace`）落盘；`close()` 关闭帧环 | `test_recording.py::test_writer_error_on_final_tick_is_not_overwritten_by_pending`；`test_lerobot_writer.py::test_refuses_resume_when_camera_missing`（真实 LeRobot 环境） |
+| R-07 | `RingReader` 的 inode 改取自 `os.fstat(fd)`；`RingWriter` 记下自己文件的 inode，`unlink()` 只删自己的文件。v4l2 新增 `FLAGS` 正则，完整解析“read-only, inactive”，`Control.read_only`；`reset()` 跳过只读与 inactive 控件 | `test_camera.py::test_ring_inode_race_and_unlink_only_own_file`（读者关 fd 瞬间写者重建）；`test_v4l2ctl.py` 补多标志样例与恢复默认断言 |
+| R-08 | `nativeBase`：生产构建默认 `window.location.origin`，开发 / 测试仍用同主机 8080，`VITE_NATIVE_BASE` 可覆盖。`EventLog` 加自增 `seq`，前端按 seq 去重（首份快照只记位置，网关重启后 seq 回落也能收到），旧网关无 seq 时按 t + 文本去重。翻译结果直接以对象交给 `handleWireMessage`，去掉 20 Hz 的 stringify / parse。臂 / 夹爪离线时保持末次读数（离线由 `motionEnabled = null`、夹爪 `ok = false` 表示）；`motionAxisEnabled` 读 `enabled_axes`，未启用轴恒为 false | `nativeWire.test.ts`（4 项）；`test_gateway.py::test_event_log_ring_buffer` 断言 seq |
+| R-09 | `config.parse` 校验 `nodes.teleop_mapper.left_frame / right_frame`：9 个有限数、RᵀR ≈ I、det ≈ +1（容差 1e-3），镜像阵的报错提示改用 `axis_sign`；两臂 mc600 / pgea / hkvl 串口路径不得重复。`station.launch.py` 抽出 `safety_params(cfg, teleop)`，`teleop:=false` 时 `require_xr = False` | `test_config.py` 新增 5 个参数化用例与“绕 z 转 90° 合法”；`test_ros_launch.py::test_launch_teleop_false_disables_require_xr` |
+| R-10 | ① 已对位后 `current is None / NaN` 即清除 `gripper_synced`，恢复后须重新对位；② `_tracked` 先检查 7 个分量 isfinite；③ `split` 比例允许 0（全为 0 时回落默认）；④ 安全文案改为 safety_supervisor 实际监视的项目（外部急停、设备心跳 / 离线、跟随误差、夹爪过热、遥操作时的 PICO），注明软限位由驱动拒单、力值只提醒；相机实测帧率低于设定 90% 显示注意色并注明设定值；⑤ MC600 卡片：无效输入（非数字、速度 / 加速度 ≤ 0）给出提示并禁用写入，勾选“写 ROM”时写入前二次确认 | `test_teleop.py::test_gripper_offline_at_runtime_drops_sync`；`test_xr_bridge.py` 补 NaN / Inf；`test_quality.py` 补比例 0；`nativeStatus.test.ts`；`SettingsView.motion.test.tsx` 新增 R-10 用例 |
+
+**测试**（kj-ubuntu，source ROS 后，演示栈先停）：pytest 278 passed；vitest 36 个文件、239 passed；tsc、eslint（`--max-warnings=0`）、vite build、colcon build 均通过。页面实测：`r01_repro.py` 与 `estop_e2e.py` 都通过。演示栈已重启（8080 返回 200）。
+
+**说明**：仓库 .venv 里没有 ruff，本轮没跑 ruff。帧环在 `/dev/shm` 的配额问题（4K × 32 槽约 796 MB，重建瞬间约 1.6 GB）记入部署 kj-4090 的检查项，代码未改。
+
+请 Gemini 4 Neon 复审。
