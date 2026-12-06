@@ -5,7 +5,9 @@
  */
 import { useState } from 'react'
 import { fresh, nativeBase, nativePost } from '../../../api/nativeWire'
+import { LiveStreamImage } from '../../../components/LiveStreamImage'
 import { UiButton, UiCard, UiSpace, UiSwitch, UiTag, UiText } from '../../../components/ui'
+import { useDocumentVisible } from '../../../hooks/useDocumentVisible'
 import { useTelemetryStore } from '../../../stores/telemetry'
 import { useNativeAction } from './useNativeAction'
 
@@ -28,6 +30,7 @@ export function NativeCameraCard({ camKey }: { camKey: string }) {
   const c = native?.cameras?.[camKey] as Rec | null | undefined
   const live = fresh(c) && Boolean(c.online)
   const [preview, setPreview] = useState(camKey === 'microscope')
+  const visible = useDocumentVisible()                 // T-02：后台标签页不拉流
   const [ctl, setCtl] = useState<Controls | null>(null)
   const [ctlMsg, setCtlMsg] = useState('')
   const [edits, setEdits] = useState<Record<string, number>>({})
@@ -75,7 +78,9 @@ export function NativeCameraCard({ camKey }: { camKey: string }) {
           <UiButton onClick={() => void load()}>{ctl ? '重新读取控件' : '读取相机控件'}</UiButton>
         </UiSpace>
         {preview && (live
-          ? <img className="native-camera-preview" src={`${nativeBase}/api/camera/${camKey}/mjpeg?w=960`} alt={`${camKey} 预览`} />
+          ? (visible
+            ? <LiveStreamImage className="native-camera-preview" src={`${nativeBase}/api/camera/${camKey}/mjpeg?w=960`} alt={`${camKey} 预览`} />
+            : <UiText secondary>页面在后台，预览已暂停。</UiText>)
           : <UiText secondary>相机不在线，暂无画面。</UiText>)}
         {ctlMsg && <UiText secondary>{ctlMsg}</UiText>}
         {ctl && (

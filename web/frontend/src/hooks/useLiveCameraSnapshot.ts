@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mockMode } from '../api'
 import { nativeBase } from '../api/nativeWire'
+import { useDocumentVisible } from './useDocumentVisible'
 import type { CameraTelemetry } from '../types'
 
 const CAMERA_RETRY_DELAY_MS = 2500
@@ -16,18 +17,20 @@ interface CameraRefreshEventDetail {
   camera?: CameraTelemetry['key']
 }
 
-export function useLiveCameraSnapshot(cameraKey: CameraTelemetry['key'], health?: CameraTelemetry['health']) {
+/** width：请求的预览宽度（小窗用 480，省网关缩放 / 编码与浏览器解码）。页面切到后台时停流（T-02）。 */
+export function useLiveCameraSnapshot(cameraKey: CameraTelemetry['key'], health?: CameraTelemetry['health'], width = 960) {
+  const visible = useDocumentVisible()
   const [failedStreamUrl, setFailedStreamUrl] = useState<string | null>(null)
   const [loadedStreamUrl, setLoadedStreamUrl] = useState<string | null>(null)
   const [streamNonce, setStreamNonce] = useState(0)
   const [manualRefreshCamera, setManualRefreshCamera] = useState<CameraTelemetry['key'] | null>(null)
   const retryTimer = useRef<number | null>(null)
 
-  const streamEnabled = !mockMode && (health !== 'error' || manualRefreshCamera === cameraKey)
+  const streamEnabled = !mockMode && visible && (health !== 'error' || manualRefreshCamera === cameraKey)
   const liveImageEnabled = streamEnabled
   const snapshotUrl = useMemo(
-    () => (streamEnabled ? `${nativeBase}/api/camera/${cameraKey}/mjpeg?w=960&t=${streamNonce}` : null),
-    [cameraKey, streamEnabled, streamNonce],
+    () => (streamEnabled ? `${nativeBase}/api/camera/${cameraKey}/mjpeg?w=${width}&t=${streamNonce}` : null),
+    [cameraKey, streamEnabled, streamNonce, width],
   )
   const streamFailed = Boolean(snapshotUrl && failedStreamUrl === snapshotUrl)
   const streamLoaded = Boolean(snapshotUrl && loadedStreamUrl === snapshotUrl)

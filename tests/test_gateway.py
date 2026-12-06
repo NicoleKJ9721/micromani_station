@@ -153,6 +153,51 @@ def test_websocket_pushes_snapshots(rig):
     assert a["safety"]["state"] == 1 and b["arms"]["hw_left"]["enc_pos"][0] is None
 
 
+def test_websocket_clients_share_one_serialization(tmp_path):
+    """T-03：多个页面同时连 /ws 时，同一推送周期内快照只取一次、只序列化一次。"""
+    backend = FakeBackend()
+    n = {"snap": 0}
+    real = backend.snapshot
+
+    def counting():
+        n["snap"] += 1
+        return real()
+    backend.snapshot = counting
+    client = TestClient(create_app(backend, web_config(load(ROOT / "config" / "sides.yaml")), EventLog(), None, push_hz=2.0))
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        ta, tb = a.receive_text(), b.receive_text()
+    assert ta == tb and n["snap"] == 1
+
+
+def test_mjpeg_route_is_async_and_streams(tmp_path):
+    """T-01：MJPEG 路由是协程（等帧不占线程池线程），流里能取到 JPEG 帧。"""
+    import asyncio as aio
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from micromani_hw.camera.ring import RingWriter
+    from micromani_hw.web.gateway import Previewer
+    station = web_config(load(ROOT / "config" / "sides.yaml"))
+    app = create_app(FakeBackend(), station, EventLog(), None, previewer=Previewer(lambda k: tmp_path / k))
+    route = next(r for r in app.routes if getattr(r, "path", "") == "/api/camera/{key}/mjpeg")
+    assert aio.iscoroutinefunction(route.endpoint)
+    w = RingWriter("microscope", 64, 48, 3, slots=4, path=tmp_path / "microscope")
+    w.write(np.zeros((48, 64, 3), np.uint8), 1.0, 1.0)
+
+    async def first_chunk():
+        req_disc = {"n": 0}
+
+        class Req:
+            async def is_disconnected(self):
+                req_disc["n"] += 1
+                return req_disc["n"] > 3                 # 第 4 拍判为断开：生成器必须自己结束
+        resp = await route.endpoint(Req(), "microscope", 32)
+        chunks = [c async for c in resp.body_iterator]
+        return chunks
+    chunks = aio.run(first_chunk())
+    assert len(chunks) == 1 and b"Content-Type: image/jpeg" in chunks[0] and b"\xff\xd8" in chunks[0]
+    w.unlink()
+
+
 def test_recorder_routes(rig):
     client, backend, events = rig
     r = client.post("/api/recorder/dataset", json={"name": " peg_1204 ", "task": "插装 "}).json()

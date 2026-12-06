@@ -98,6 +98,20 @@ class RingWriter(_Ring):
         self.seq = n
         return n
 
+    def write_with(self, fill, t_mono: float, t_wall: float) -> int:
+        """T-05：零拷贝写入。fill(dst) 直接把图像写进本槽（dst 是共享内存上的视图，形状 = self.shape）；
+        省掉“先生成一张 RGB 再整帧拷贝进槽”的一次 25 MB（4K）拷贝。fill 抛异常时本帧作废、序号不前进。"""
+        n = self.seq + 1
+        off = self._slot_off(n)
+        mm = self._mm
+        mm[off:off + SLOT_HEADER_SIZE] = SLOT_HEADER.pack(0, 0.0, 0.0)
+        dst = np.ndarray(self.shape, np.uint8, mm, off + SLOT_HEADER_SIZE)
+        fill(dst)
+        mm[off:off + SLOT_HEADER_SIZE] = SLOT_HEADER.pack(n, t_mono, t_wall)
+        mm[WRITE_SEQ_OFFSET:WRITE_SEQ_OFFSET + 8] = struct.pack("<Q", n)
+        self.seq = n
+        return n
+
     def unlink(self) -> None:
         """只删自己建的文件（R-07）：新写者（相机重连）已在同一路径重建时不能误删它的环。"""
         self.close()

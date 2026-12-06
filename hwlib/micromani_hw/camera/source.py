@@ -85,6 +85,7 @@ class V4L2Source:
         import cv2                                    # noqa: PLC0415
         self.cv2 = cv2
         self.actual: tuple[int, int, float] = (0, 0, 0.0)
+        self._bgr: np.ndarray | None = None
 
     def open(self) -> None:
         cv2 = self.cv2
@@ -106,10 +107,22 @@ class V4L2Source:
         self.cap = cap
 
     def read(self) -> np.ndarray | None:
-        ok, bgr = self.cap.read()
+        bgr = self.read_raw()
+        return None if bgr is None else self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB)
+
+    def read_raw(self) -> np.ndarray | None:
+        """T-05：取一帧 BGR，复用同一块缓冲（不每帧新分配 25 MB）。"""
+        ok, bgr = self.cap.read(self._bgr) if getattr(self, "_bgr", None) is not None else self.cap.read()
         if not ok or bgr is None:
             return None
-        return self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB)
+        self._bgr = bgr
+        return bgr
+
+    def to_rgb(self, bgr: np.ndarray, dst: np.ndarray) -> None:
+        """BGR → RGB 直接写进帧环槽位。"""
+        if bgr.shape != dst.shape:
+            raise ValueError(f"帧尺寸 {bgr.shape} 与环 {dst.shape} 不符")
+        self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB, dst=dst)
 
     def close(self) -> None:
         if self.cap is not None:
@@ -165,8 +178,9 @@ class CameraWorker:
                     self.reconnects += 1
                     self._stop.wait(self.reconnect_s)
                     continue
+            zero_copy = hasattr(src, "read_raw") and hasattr(src, "to_rgb")
             try:
-                img = src.read()
+                img = src.read_raw() if zero_copy else src.read()
             except Exception as exc:  # noqa: BLE001
                 img, self.error = None, str(exc)
             t = time.monotonic()
@@ -179,7 +193,11 @@ class CameraWorker:
                 self._stop.wait(self.reconnect_s)
                 continue
             try:
-                self.ring.write(img, t, time.time())
+                if zero_copy:
+                    raw = img
+                    self.ring.write_with(lambda dst: src.to_rgb(raw, dst), t, time.time())
+                else:
+                    self.ring.write(img, t, time.time())
             except ValueError as exc:
                 self.error = str(exc)
                 continue

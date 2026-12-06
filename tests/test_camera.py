@@ -164,3 +164,36 @@ def test_ring_inode_race_and_unlink_only_own_file(tmp_path, monkeypatch):
     assert p.exists() and RingReader("t", p).shape == (4, 4, 3)  # 新写者的环还在
     holder["w2"].unlink()
     assert not p.exists()
+
+
+def test_zero_copy_v4l2_path_writes_rgb_into_ring(tmp_path):
+    """T-05：V4L2 帧复用 BGR 缓冲，BGR→RGB 直接写进帧环槽（省一次整帧拷贝）；尺寸不符本帧作废、序号不前进。"""
+    pytest.importorskip("cv2")
+    from micromani_hw.camera.source import CameraConfig, V4L2Source
+    bgr = np.zeros((6, 8, 3), np.uint8)
+    bgr[..., 0] = 10                                                 # B
+    bgr[..., 2] = 200                                                # R
+
+    class FakeCap:
+        def __init__(self):
+            self.bufs = []
+
+        def read(self, image=None):
+            self.bufs.append(image)
+            out = image if image is not None else bgr.copy()
+            out[:] = bgr
+            return True, out
+    src = V4L2Source(CameraConfig("global", "0", 8, 6, 30))
+    src.cap = FakeCap()
+    a = src.read_raw()
+    b = src.read_raw()
+    assert a is b and src.cap.bufs[1] is a                            # 第二帧复用第一帧的缓冲
+    w = RingWriter("t", 8, 6, 3, slots=4, path=tmp_path / "ring")
+    r = RingReader("t", tmp_path / "ring")
+    assert w.write_with(lambda dst: src.to_rgb(b, dst), 1.0, 2.0) == 1
+    f = r.read(1)
+    assert f.image[0, 0, 0] == 200 and f.image[0, 0, 2] == 10        # 已是 RGB
+    with pytest.raises(ValueError):
+        w.write_with(lambda dst: src.to_rgb(np.zeros((4, 4, 3), np.uint8), dst), 1.1, 2.1)
+    assert r.latest_seq() == 1
+    w.unlink()

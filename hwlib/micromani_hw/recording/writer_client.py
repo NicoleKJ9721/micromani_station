@@ -20,16 +20,39 @@ class SubprocessWriter:
         if not Path(python).exists():
             raise WriterError(f"找不到 LeRobot 环境的 Python：{python}（用 uv 建 .venv-lerobot，见 COLLAB 五-B）")
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-        self._log = open(log_path, "ab")
+        self._log = open(log_path, "ab")             # 进程存活期间一直持有，close / _abort 时关
         # 不继承 PYTHONPATH：launch 给 ROS 节点加了 .venv（Python 3.10）的 site-packages，其中的二进制包
         # （pyarrow 等）会遮住 .venv-lerobot（3.12）里的同名包而导入失败；写入脚本自己把 hwlib 加进 sys.path
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
-        self.p = subprocess.Popen([python, "-u", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=self._log, bufsize=0, env=env)
+        try:
+            self.p = subprocess.Popen([python, "-u", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=self._log, bufsize=0, env=env)
+        except OSError:
+            self._log.close()
+            raise
         self._lock = threading.Lock()
-        hello = self._read(start_timeout_s)          # 导入 torch / lerobot 需要几秒
-        if not hello.get("ok"):
-            raise WriterError(hello.get("error", "写入进程启动失败"))
+        try:
+            hello = self._read(start_timeout_s)      # 导入 torch / lerobot 需要几秒
+            if not hello.get("ok"):
+                raise WriterError(hello.get("error", "写入进程启动失败"))
+        except BaseException:
+            self._abort()                            # T-05：握手失败 / 超时不留孤儿进程与打开的日志句柄
+            raise
+
+    def _abort(self) -> None:
+        if self.p.poll() is None:
+            self.p.kill()
+        try:
+            self.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        for f in (self.p.stdin, self.p.stdout):
+            try:
+                if f is not None:
+                    f.close()
+            except OSError:
+                pass
+        self._log.close()
 
     def _read(self, timeout_s: float) -> dict[str, Any]:
         sel = selectors.DefaultSelector()

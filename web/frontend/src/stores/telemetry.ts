@@ -21,7 +21,7 @@ import { telemetryStaleAfterMs } from '../hardwareStatus'
 import { isWireRecord, parseLogEntry, parseTelemetryFrame, wireFrameIsLatched } from './telemetryIngress'
 import { canAcknowledgeControlSafety, controlSafetyBlockReason, initialControlSafety, type ControlSafetyState } from '../utils/controlSafety'
 import { createControlLeaseSession, initialControlLease, type ControlLeaseState } from './controlLease'
-import { fetchNativeConfig, isNativeSnapshot, NativeWireTranslator, type NativeConfig, type NativeSnapshot } from '../api/nativeWire'
+import { fetchNativeConfig, isNativeSnapshot, NativeWireTranslator, safetyState, type NativeConfig, type NativeSnapshot } from '../api/nativeWire'
 import type {
   AppConfig,
   DiagnosticItem,
@@ -541,6 +541,20 @@ type TelemetryStoreSet = (partial: TelemetryStorePatch | ((state: TelemetryStore
 type TelemetryStoreGet = () => TelemetryStore
 
 let pendingBackendFrame: TelemetryFrame | null = null
+/**
+ * T-04：原生快照不再每拍单独 set（那会在 rAF 合并的 frame 提交之外再多一次 20 Hz 提交，所有订阅 native 的卡片
+ * 每秒重渲染 20 次）。连续量随 frame 同拍提交且最多 10 Hz；安全状态 / 录制状态等离散量一变立即提交。
+ */
+let pendingNative: NativeSnapshot | null = null
+let lastNativeCommitAt = 0
+let lastNativeDiscreteKey = ''
+const NATIVE_COMMIT_INTERVAL_MS = 100
+function nativeDiscreteKey(snap: NativeSnapshot): string {
+  const rec = snap.recorder && typeof snap.recorder === 'object' ? snap.recorder as Record<string, unknown> : {}
+  const mem = snap.memory && typeof snap.memory === 'object' ? snap.memory as Record<string, unknown> : {}
+  return [safetyState(snap), rec.state_name ?? rec.state ?? '', rec.saved_episodes ?? '', rec.writer_ready ?? '',
+    JSON.stringify(mem.replay ?? null)].join('|')
+}
 let backendFrameDelayTimer: number | null = null
 let backendFrameRaf: number | null = null
 let backendStaleWatchdogTimer: number | null = null
@@ -666,7 +680,14 @@ function commitBackendFrame(set: TelemetryStoreSet, frame: TelemetryFrame, force
       && !safety.emergencyPending && !safety.acknowledging
     if (acknowledged || releasedElsewhere) persistEmergencyIntent(false)
     historyCommitted = shouldCommitHistory
+    const nativePatch = pendingNative !== null && now - lastNativeCommitAt >= NATIVE_COMMIT_INTERVAL_MS
+      ? { native: pendingNative } : {}
+    if ('native' in nativePatch) {
+      pendingNative = null
+      lastNativeCommitAt = now
+    }
     return {
+      ...nativePatch,
       tick: state.tick + 1,
       frame: nextFrame,
       ...(acknowledged || releasedElsewhere ? { controlSafety: { ...initialControlSafety(), generation: safety.generation } } : {}),
@@ -764,6 +785,9 @@ function clearPendingBackendFrameFlush() {
   pendingBackendFrame = null
   lastBackendFrameCommitAt = 0
   lastBackendHistoryCommitAt = 0
+  pendingNative = null
+  lastNativeCommitAt = 0
+  lastNativeDiscreteKey = ''
 }
 
 // 设置卡会展开整组旧值。将实际改动的字段合入前一次写入结果，保留快照的其他字段。
@@ -1154,7 +1178,15 @@ startBackend: () => {
       }
       if (isNativeSnapshot(raw)) {
         // 原生快照 → 旧格式消息，逐条走下面原有的处理（B-35 过渡：页面迁完后直接读 store.native）
-        set({ native: raw })
+        const key = nativeDiscreteKey(raw)
+        if (key !== lastNativeDiscreteKey) {                // 离散状态跳变：立即提交（急停、录制状态不能等）
+          lastNativeDiscreteKey = key
+          pendingNative = null
+          lastNativeCommitAt = Date.now()
+          set({ native: raw })
+        } else {
+          pendingNative = raw                                // 连续量：随下一次 frame 提交（≤10 Hz）
+        }
         // R-08：翻译结果直接是对象，不再 stringify 后又 parse（20 Hz）
         for (const message of translator.translate(raw)) handleWireMessage(message)
         return

@@ -8,6 +8,7 @@ import { useEffect } from 'react'
 import { Camera, Clock3 } from 'lucide-react'
 import { useLiveCameraSnapshot } from '../hooks/useLiveCameraSnapshot'
 import type { CameraTelemetry } from '../types'
+import { LiveStreamImage } from './LiveStreamImage'
 import { MetricPill } from './MetricPill'
 import { UiTag, UiText } from './ui'
 
@@ -38,7 +39,7 @@ export function CameraPreview({
   onPreviewHealthChange,
 }: CameraPreviewProps) {
   const skewState = Math.abs(camera.timestampSkewMs) > 16 ? 'warn' : 'ok'
-  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(camera.key, camera.health)
+  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(camera.key, camera.health, compact ? 480 : 960)
   const gridVisible = showGrid ?? camera.key === 'global'
   const reticleVisible = showReticle ?? camera.key === 'global'
   const displayResolution = resolution ?? cameraResolution[camera.key]
@@ -61,7 +62,7 @@ export function CameraPreview({
     >
       <div className={`camera-frame camera-frame-${camera.key} ${liveImageEnabled && snapshotUrl ? 'camera-frame-live' : ''}`}>
         {liveImageEnabled && snapshotUrl && (
-          <img
+          <LiveStreamImage
             className="camera-image"
             data-testid={`camera-image-${camera.key}`}
             src={snapshotUrl}

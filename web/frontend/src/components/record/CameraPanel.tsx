@@ -8,6 +8,7 @@ import { useRef } from 'react'
 import { Maximize2, Microscope } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLiveCameraSnapshot } from '../../hooks/useLiveCameraSnapshot'
+import { LiveStreamImage } from '../LiveStreamImage'
 import { useTelemetryStore } from '../../stores/telemetry'
 import type { NativeConfig } from '../../api/nativeWire'
 import type { CameraTelemetry } from '../../types'
@@ -47,7 +48,7 @@ function CameraSlot({ kind, camera, resolution }: CameraSlotProps) {
   return (
     <div ref={slot} className={`record-camera-slot record-camera-${kind}`}>
       {liveImageEnabled && snapshotUrl && previewHealth !== 'warn' ? (
-        <img
+        <LiveStreamImage
           className="record-camera-image"
           data-testid={`record-camera-image-${kind}`}
           src={snapshotUrl}

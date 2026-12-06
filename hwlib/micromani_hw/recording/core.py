@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, Sequence
@@ -90,6 +91,9 @@ class RecorderCore:
         self.root = self.dataset = self.task = ""
         self.saved_episodes = 0
         self.total_frames = 0
+        # T-05：数据回调（多线程、不拿节点的 _op 锁）与状态机 / 10 Hz status() 之间共享 (state, t0, side_rows,
+        # exceptions)。这把锁只包很短的读写，不与慢速写盘竞争。
+        self._meta = threading.RLock()
         self._reset_episode()
 
     # ------------------------------------------------------------------ 数据集
@@ -172,8 +176,12 @@ class RecorderCore:
     # ------------------------------------------------------------------ 数据输入（ROS 回调线程）
     def on_arm(self, hw: str, t: float, m: dict) -> None:
         self.buf[f"arm/{hw}"].append(t, m)
-        if self.state == RECORDING and self.t0 is not None and t >= self.t0:
-            self.side_rows["encoder_raw"].append({
+        with self._meta:
+            if self.state == RECORDING and self.t0 is not None and t >= self.t0:
+                self._side_row_arm(hw, t, m)
+
+    def _side_row_arm(self, hw: str, t: float, m: dict) -> None:
+        self.side_rows["encoder_raw"].append({
                 "t": t - self.t0, "hardware_side": hw, "dataset_side": self.side_of.get(hw, ""),
                 "cmd_pos": list(m.get("cmd_pos", [])), "enc_pos": list(m.get("enc_pos", [])),
                 "encoder_raw": list(m.get("encoder_raw", [])), "following_error": list(m.get("following_error", [])),
@@ -181,8 +189,12 @@ class RecorderCore:
 
     def on_gripper(self, hw: str, t: float, m: dict) -> None:
         self.buf[f"gripper/{hw}"].append(t, m)
-        if self.state == RECORDING and self.t0 is not None and t >= self.t0:
-            self.side_rows["gripper_raw"].append({
+        with self._meta:
+            if self.state == RECORDING and self.t0 is not None and t >= self.t0:
+                self._side_row_gripper(hw, t, m)
+
+    def _side_row_gripper(self, hw: str, t: float, m: dict) -> None:
+        self.side_rows["gripper_raw"].append({
                 "t": t - self.t0, "hardware_side": hw, "dataset_side": self.side_of.get(hw, ""),
                 **{k: m.get(k) for k in ("opening_mm", "position_permille", "current_raw", "temperature_c",
                                          "grip_state", "thermal_state", "usable")}})
@@ -198,7 +210,15 @@ class RecorderCore:
         self.buf[f"grip_cmd/{hw}"].append(t, float(opening_mm))
 
     # ------------------------------------------------------------------ 状态机
+    def _count(self, key: str) -> None:
+        with self._meta:
+            self.exceptions[key] = self.exceptions.get(key, 0) + 1
+
     def _reset_episode(self) -> None:
+        with self._meta:
+            self._reset_episode_locked()
+
+    def _reset_episode_locked(self) -> None:
         self.t0: float | None = None
         self.t_stop: float | None = None
         self.k = 0
@@ -222,20 +242,23 @@ class RecorderCore:
             if bad:
                 self.message = f"相机无画面：{'、'.join(bad)}，本次录制未写入（停止录制后检查相机）"
                 return
-            self._reset_episode()
-            self.t0, self.started_wall = now, time.time()
-            self.origins = self._origins_by_op()
-            self.state, self.message = RECORDING, "录制中"
+            origins = self._origins_by_op()
+            with self._meta:
+                self._reset_episode_locked()
+                self.t0, self.started_wall = now, time.time()
+                self.origins = origins
+                self.state, self.message = RECORDING, "录制中"
         elif active and self.state == PENDING:
             self.message = "上一条片段尚未保存或丢弃，本次录制未写入"
         elif not active and self.state == RECORDING:
             self.t_stop = now
             self.tick(now + self.cfg.alignment_delay_s + 1.0, final=True)
-            for rows in self.side_rows.values():               # 旁路行只保留到停止时刻
-                rows[:] = [r for r in rows if r["t"] <= now - self.t0 + 1e-9]
-            if self.state == RECORDING:                        # R-06：收尾时写入进程出错已置 ERROR，不能被覆盖
-                self.state = PENDING
-                self.message = f"已停止：{self.k} 帧，等待保存或丢弃"
+            with self._meta:
+                for rows in self.side_rows.values():           # 旁路行只保留到停止时刻
+                    rows[:] = [r for r in rows if r["t"] <= now - self.t0 + 1e-9]
+                if self.state == RECORDING:                    # R-06：收尾时写入进程出错已置 ERROR，不能被覆盖
+                    self.state = PENDING
+                    self.message = f"已停止：{self.k} 帧，等待保存或丢弃"
 
     def tick(self, now: float | None = None, final: bool = False) -> int:
         """组出所有“帧时刻 + 对齐延迟 ≤ now”的帧并送写入进程；返回本次写出的帧数。"""
@@ -255,7 +278,7 @@ class RecorderCore:
                 return n
             for feat in r.get("overrun", []):          # 写入进程读帧时该槽已被覆盖（写入跟不上），用了最新帧
                 key = f"overrun:{self.cam_of_feature.get(feat, feat)}"
-                self.exceptions[key] = self.exceptions.get(key, 0) + 1
+                self._count(key)
             self.tracker.add(values["observation.state"], values["action"])
             self.k += 1
             n += 1
@@ -301,7 +324,7 @@ class RecorderCore:
         s = b.nearest(t, self.cfg.max_skew_s[src])
         if s is None:
             s = b.at_or_before(t, self.cfg.stale_s)
-            self.exceptions[src] = self.exceptions.get(src, 0) + 1
+            self._count(src)
         return None if s is None else s.value
 
     def assemble(self, t: float) -> dict[str, list[float]]:
@@ -347,7 +370,7 @@ class RecorderCore:
         for key, _, _ in self.cfg.cameras:
             ref = self.rings.pick(key, t, self.cfg.camera_skew_s, self.cfg.stale_s)
             if ref.fallback:
-                self.exceptions[f"camera:{key}"] = self.exceptions.get(f"camera:{key}", 0) + 1
+                self._count(f"camera:{key}")
             out.append(ref.wire(C.CAMERA_FEATURE_KEYS[key]))
         return out
 
@@ -394,6 +417,10 @@ class RecorderCore:
         return self.rings.problems(1.0) if self.rings is not None else []
 
     def status(self, now: float | None = None) -> dict:
+        with self._meta:                                       # T-05：10 Hz 发布线程与组帧线程并发
+            return self._status_locked(now)
+
+    def _status_locked(self, now: float | None) -> dict:
         now = self._clock() if now is None else now
         elapsed = 0.0
         if self.t0 is not None and self.state in (RECORDING, PENDING):

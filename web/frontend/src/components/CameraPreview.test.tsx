@@ -39,7 +39,7 @@ describe('CameraPreview', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=480&t=0',
     )
     expect(screen.queryByText('No signal')).not.toBeInTheDocument()
   })
@@ -49,7 +49,7 @@ describe('CameraPreview', () => {
 
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=480&t=0',
     )
 
     act(() => {
@@ -59,7 +59,7 @@ describe('CameraPreview', () => {
     await waitFor(() =>
       expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
         'src',
-        'http://preview.test/api/camera/global/mjpeg?w=960&t=1',
+        'http://preview.test/api/camera/global/mjpeg?w=480&t=1',
       ),
     )
     expect(screen.queryByText('No signal')).not.toBeInTheDocument()
@@ -70,7 +70,7 @@ describe('CameraPreview', () => {
 
     expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
       'src',
-      'http://preview.test/api/camera/global/mjpeg?w=960&t=0',
+      'http://preview.test/api/camera/global/mjpeg?w=480&t=0',
     )
   })
 
@@ -91,7 +91,7 @@ describe('CameraPreview', () => {
     await waitFor(() =>
       expect(screen.getByTestId('camera-image-global')).toHaveAttribute(
         'src',
-        'http://preview.test/api/camera/global/mjpeg?w=960&t=1',
+        'http://preview.test/api/camera/global/mjpeg?w=480&t=1',
       ),
     )
     expect(fetchMock).not.toHaveBeenCalled()
@@ -108,5 +108,23 @@ describe('CameraPreview', () => {
     fireEvent.load(image)
 
     await waitFor(() => expect(handlePreviewHealthChange).toHaveBeenCalledWith('ok'))
+  })
+
+  it('T-02：页面切到后台时停流、回前台恢复；卸载时清空 src 释放连接；大窗用 960', async () => {
+    let hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    const { unmount } = render(<CameraPreview camera={camera} />)
+    const img = screen.getByTestId('camera-image-global') as HTMLImageElement
+    expect(img).toHaveAttribute('src', 'http://preview.test/api/camera/global/mjpeg?w=960&t=0')
+    hidden = true
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(screen.queryByTestId('camera-image-global')).not.toBeInTheDocument()
+    expect(img.getAttribute('src')).toBe('')                     // 旧 <img> 的流被显式断开
+    hidden = false
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    const again = screen.getByTestId('camera-image-global') as HTMLImageElement
+    expect(again).toHaveAttribute('src', 'http://preview.test/api/camera/global/mjpeg?w=960&t=0')
+    unmount()
+    expect(again.getAttribute('src')).toBe('')
   })
 })

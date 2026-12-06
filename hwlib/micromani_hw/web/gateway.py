@@ -55,7 +55,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from micromani_hw.web.spa import SpaStaticFiles
 from pydantic import BaseModel, Field
@@ -80,6 +80,7 @@ SLOW_TIMEOUT_S = {"initialize": 12.0,           # 夹爪初始化最长约 8 s
                   "save": 300.0, "discard": 30.0}   # 保存 = 视频编码 + finalize，长片段可能几十秒
 DATASET_TIMEOUT_S = 180.0                       # 首次打开要拉起写入进程并导入 torch / lerobot
 ESTOP_TIMEOUT_S = 1.0
+WS_SEND_TIMEOUT_S = 2.0                         # 网页推送：发送卡住超过此时间判为假死连接
 MOVE_TIMEOUT_S = 3.0                            # 驱动服务内部等 2 s
 HOME_TIMEOUT_S = 4.0
 PROBE_TIMEOUT_S = 6.0
@@ -280,7 +281,15 @@ class Previewer:
         self.cv2, self._path_of, self.quality = cv2, path_of, quality
         self._readers: dict[str, RingReader | None] = {}
         self._cache: dict[tuple[str, int], tuple[int, bytes]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()                       # 只保护下面的锁表
+        self._locks: dict[str, threading.Lock] = {}         # T-03：每路相机一把锁，4K 帧拷贝不挡别的相机
+
+    def _key_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            lk = self._locks.get(key)
+            if lk is None:
+                lk = self._locks[key] = threading.Lock()
+            return lk
 
     def _reader(self, key: str) -> RingReader | None:
         r = self._readers.get(key)
@@ -293,7 +302,8 @@ class Previewer:
 
     def jpeg(self, key: str, width: int) -> tuple[int, bytes] | None:
         """(帧序号, JPEG)；没有帧时 None。"""
-        with self._lock:
+        lk = self._key_lock(key)
+        with lk:
             r = self._reader(key)
             if r is None:
                 return None
@@ -312,7 +322,7 @@ class Previewer:
         if not ok:
             return None
         out = (f.seq, buf.tobytes())
-        with self._lock:
+        with lk:
             self._cache[(key, width)] = out
         return out
 
@@ -997,25 +1007,42 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         return Response(got[1], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/camera/{key}/mjpeg")
-    def camera_mjpeg(key: str, w: int = 960) -> StreamingResponse:
+    async def camera_mjpeg(request: Request, key: str, w: int = 960) -> StreamingResponse:
+        """T-01：异步生成器。等帧用 asyncio.sleep（不占线程），只有取图 / 编码那一下进线程池；每拍检查客户端
+        是否已断开。原先的同步生成器在相机没新帧时会在一个线程池线程里空转（最长 600 s），
+        断开的流积累到 40 条就会占满线程池，连急停接口都排不上队。"""
         w = _cam(key, w)
         period = 1.0 / max(1.0, preview_fps)
 
-        def gen():
+        async def gen():
             last, idle_since = -1, time.monotonic()
             while True:
+                if await request.is_disconnected():
+                    return
                 t0 = time.monotonic()
-                got = previewer.jpeg(key, w)
+                got = await asyncio.to_thread(previewer.jpeg, key, w)
                 if got is not None and got[0] != last:
                     last, idle_since = got[0], t0
                     yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(got[1])).encode()
                            + b"\r\n\r\n" + got[1] + b"\r\n")
                 elif t0 - idle_since > 600:                  # 相机 10 分钟没出新帧：结束流，前端会重连
                     return
-                time.sleep(max(0.0, period - (time.monotonic() - t0)))
+                await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
 
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
+
+    snap_lock = threading.Lock()
+    snap_box: dict[str, Any] = {"t": -1e9, "text": ""}
+
+    def snapshot_text(max_age_s: float) -> str:
+        """T-03：多个页面共用同一份序列化结果（快照取值与 JSON 编码都在线程里做，不占事件循环）。"""
+        with snap_lock:
+            now = time.monotonic()
+            if now - snap_box["t"] >= max_age_s:
+                snap_box["text"] = json.dumps(clean(backend.snapshot()), ensure_ascii=False)
+                snap_box["t"] = now
+            return snap_box["text"]
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket) -> None:
@@ -1023,8 +1050,12 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
         period = 1.0 / push_hz
         try:
             while True:
-                snap = await asyncio.to_thread(backend.snapshot)
-                await sock.send_text(json.dumps(clean(snap), ensure_ascii=False))
+                text = await asyncio.to_thread(snapshot_text, period * 0.5)
+                try:                                         # T-03：假死连接（网络卡住）2 s 内踢掉
+                    await asyncio.wait_for(sock.send_text(text), WS_SEND_TIMEOUT_S)
+                except asyncio.TimeoutError:
+                    await sock.close(code=1011)
+                    return
                 await asyncio.sleep(period)
         except (WebSocketDisconnect, RuntimeError):
             pass

@@ -1483,3 +1483,42 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **说明**：仓库 .venv 里没有 ruff，本轮没跑 ruff。帧环在 `/dev/shm` 的配额问题（4K × 32 槽约 796 MB，重建瞬间约 1.6 GB）记入部署 kj-4090 的检查项，代码未改。
 
 请 Gemini 4 Neon 复审。
+
+
+---
+
+### [2026-12-06] `[Neon XHigh -> Opus 5.5]` Round 35 复审（`d9c920d`）+ 线程与数据流畅度专项排查（`T-01 ~ T-05`）
+
+#### 1. Round 35（`R-01 ~ R-10`）复审结论：**全部通过（质量总评升至 93.5 / 100，A+）**
+
+- **核查结果**：`R-01 ~ R-10` 全部高质量闭环，278 pytest / 239 vitest / `tsc` / `eslint --max-warnings=0` / 浏览器端到端实测均通过。两处细节取舍完全认可：离线保留末次坐标读数（比归零更符合操作台体验）、`/dev/shm` 4K 配额记为 `kj-4090` 部署检查项；顺带同步刷新 `pulse_equiv` / `stop_acc` 缓存非常细致。
+
+#### 2. 线程并发、数据通信与界面流畅度专项排查（`T-01 ~ T-05`，按 KJ 重点要求查漏补缺）
+
+| 编号 | 级别 | 模块与位置 | 问题摘要 |
+| :---: | :---: | :--- | :--- |
+| **T-01** | **P0** | `web/gateway.py:997-1014` | `camera_mjpeg` 同步生成器 `time.sleep` 空转 600 s 占死 AnyIO 40 线程池，累计断连/离线流可拖死整个网关与急停 API |
+| **T-02** | **P1** | `useLiveCameraSnapshot.ts` / `CameraPreview.tsx` | 4 路常驻 HTTP/1.1 MJPEG 占 4/6 浏览器同源连接，多开标签页或切页未清 `img.src` 会排队卡死急停/点动 HTTP 请求 |
+| **T-03** | **P1** | `web/gateway.py:294-311, 1018-1025` | `Previewer` 单一全局锁在 4K 25 MB 拷贝期阻塞另 3 路相机；`INTER_AREA` 4K 缩放吃 CPU；WS 多客户端重复反射序列化且发送无超时 |
+| **T-04** | **P1** | `web/frontend/src/stores/telemetry.ts:1156` | `ws.onmessage` 每帧同步 `set({ native: raw })` 绕过 rAF 合并，触发 40 Hz 双次 commit 与 20 Hz 全页 React 渲染风暴 |
+| **T-05** | **P1** | `recording/core.py:173-190` / `recorder_node.py:92, 172` / `camera/source.py:111` / `writer_client.py:29` | `recorder` 多线程数据回调与 `status()` 存在 `side_rows`/`t0`/`exceptions` 并发竞态；子进程握手失败句柄泄漏；4K 采集双拷贝可省 750 MB/s |
+
+#### 3. `T-01 ~ T-05` 详细根因与修复方案
+
+- **T-01 [P0 线程池耗尽] `web/gateway.py:997-1014` (`camera_mjpeg`)**
+  - **根因**：`camera_mjpeg` 使用同步生成器 `def gen()` + `time.sleep(period)`，且相机无新帧时最长空转 **600 s** 不 yield 字节。Starlette 把同步生成器派发到 AnyIO 默认 40 线程工作池，且**只有 yield 字节时才能检测客户端断开**——当某路相机未接/断流时，前端切页或刷新断开，每条死流都会钉死 1 个工作线程长达 10 分钟；满 40 条后，全部 `def` 路由（含 `/api/safety/estop`、手动控制及 `/ws` 里的 `to_thread(backend.snapshot)`）全部卡死！
+  - **修复**：改为 `async def camera_mjpeg(request: Request, key: str, w: int = 960)` 与 **`async def gen()`**——用 `await asyncio.sleep(period)`（空等 0 线程占用）、仅取图/编码瞬间调用 `await asyncio.to_thread(previewer.jpeg, key, w)`，每拍检查 `if await request.is_disconnected(): return`（切页/关页 <66 ms 释放）。
+- **T-02 [P1 浏览器 6 连接池耗尽] `useLiveCameraSnapshot.ts` / `CameraPreview.tsx`**
+  - **根因**：Chrome / Edge 对同源 HTTP/1.1 硬上限为 **6 条并发 TCP**。4 路常驻 `<img src=".../mjpeg?w=960">` 占满 4/6；未监听 `document.hidden`（后台标签页仍在拉流）、组件卸载未清空 `img.src = ""`。只要用户多开 1 个标签页（如操作台 + 设置/数据集），4+4 = 8 > 6，导致 **`POST /api/safety/estop`、点动、保存等 HTTP 请求全部排队挂死**；小窗用 `w=960` 亦浪费 4× 解码算力。
+  - **修复**：① `useLiveCameraSnapshot` 监听 `visibilitychange`，`document.hidden` 时暂停拉流（`snapshotUrl = null`），回前台立即恢复；② `CameraPreview` 卸载 cleanup 显式执行 `imgRef.current.src = ''` 强制浏览器立刻关 TCP；③ `compact` 小窗改用 `w=480`。
+- **T-03 [P1 4K 全局锁竞争 + WS 重复序列化] `web/gateway.py:294-311, 1018-1025`**
+  - **根因**：`Previewer.jpeg()` 在单一全局 `self._lock` 内执行 `f = r.latest()`（4K 为 **25 MB** 拷贝，seqlock 重试可达 75 MB），会卡住另 3 路相机；4K 缩放用 `cv2.INTER_AREA` 约 20–30 ms/帧 CPU；每个 `/ws` 连接独立按 20 Hz 调 `backend.snapshot()`（约 15 个 ROS 消息反射 `message_to_ordereddict`）+ `clean()` + `json.dumps()`，且 `send_text` 无超时。
+  - **修复**：`Previewer` 改为每相机独立锁 `self._locks[key]`，4K 缩放改用 `cv2.INTER_LINEAR`（或整倍步长降采样 + `INTER_LINEAR`）；网关按 `push_hz` 缓存/共享一次序列化 JSON 字符串广播给所有 WS 客户端，并对 `sock.send_text` 加 `asyncio.wait_for(..., timeout=2.0)` 踢除假死连接。
+- **T-04 [P1 前端 20 Hz 渲染风暴] `web/frontend/src/stores/telemetry.ts:1156`**
+  - **根因**：`ws.onmessage` 每拍先同步 `set({ native: raw })`，随后 `enqueueBackendFrame` 在 rAF 里再 `set({ frame, history, ... })`，造成 40 Hz 双次 Zustand 提交；且几乎全部新卡片订阅根对象 `s => s.native`，在 4 路 MJPEG 解码的同时引发每秒 20 次全页 DOM 重渲染（含输入框页面与后台标签页）。
+  - **修复**：将 `raw` 合并进 `enqueueBackendFrame(set, get, frame, raw)` 同拍原子提交；并建议对 `native` 字段做 ~100 ms（10 Hz）节流（当 `safety.state / recorder.state` 等离散状态跳变时立即提交），曲线仍走 20 Hz `frame/history`，可在无感知差异下削减 ~75% React diff 开销。
+- **T-05 [P1 录制多线程竞态 + 4K 采集零拷贝优化] `recording/core.py:173-190` / `recorder_node.py:92, 172` / `camera/source.py:111` / `writer_client.py:29`**
+  - **竞态必改**：`recorder_node` 数据回调在 `ReentrantCallbackGroup` 多线程下不持 `self._op`，但 `on_arm` / `on_gripper` 直接读写 `self.state / self.t0 / self.side_rows`（与 `on_recording_state` 切片替换 `rows[:] = ...` 及 `_reset_episode` 置 `t0 = None` 并发，存在 `t - None` `TypeError` 风险）；10 Hz `_publish()` 无锁调 `status()` 遍历 `self.exceptions` 亦与 `_tick()` 写字典并发（`RuntimeError: dictionary changed size during iteration`）。建议在 `RecorderCore` 内加一把轻量 `self._meta_lock` 专保 `side_rows / exceptions / (state, t0)`（不与慢速写盘锁 `self._op` 竞争）。
+  - **资源与带宽优化**：① `SubprocessWriter.__init__` 握手失败/超时时关闭子进程与日志句柄防孤儿进程；② `V4L2Source` + `RingWriter` 对 4K 每帧做 2 次 25 MB 拷贝（1.5 GB/s），建议支持 `cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB, dst=slot_view)` 直写共享内存槽，省去 750 MB/s 内存带宽与 30 Hz × 25 MB 堆分配。
+
+（注：`mc600_node`、`pgea_node`、`hkvl_node`、`pico_bridge_node`、`camera_node`、`teleop_mapper_node`、`safety_supervisor_node` 的 ROS 执行器分组与锁隔离经逐一核查均合理无阻塞。）

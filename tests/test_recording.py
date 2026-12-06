@@ -221,3 +221,67 @@ def test_writer_error_on_final_tick_is_not_overwritten_by_pending():
     feed(core, 0.5, 1.0)
     core.on_recording_state(False, 1.0)
     assert core.state == ERROR and "写盘失败" in core.message
+
+
+def test_callbacks_status_and_state_machine_are_thread_safe():
+    """T-05：数据回调线程、10 Hz status() 线程与录制状态机 / 组帧并发跑，不能出现 t0=None 相减或字典迭代中被改。"""
+    import threading
+    core, _ = make()
+    assert core.set_dataset("/tmp/t05", "a", "")[0]
+    stop, errors = threading.Event(), []
+
+    def spam_callbacks():
+        t = 0.0
+        while not stop.is_set():
+            t += 0.001
+            try:
+                core.on_arm("hw_left", t, {"cmd_pos": [0.0] * 6, "online": True})
+                core.on_gripper("hw_left", t, {"opening_mm": 5.0, "usable": True})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+    def spam_status():
+        while not stop.is_set():
+            try:
+                core.status()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+    ts = [threading.Thread(target=spam_callbacks), threading.Thread(target=spam_status)]
+    for th in ts:
+        th.start()
+    try:
+        for i in range(30):
+            t0 = 1.0 + i
+            feed(core, t0 - 0.2, t0)
+            core.on_recording_state(True, t0)
+            feed(core, t0, t0 + 0.3)
+            core.tick(t0 + 0.3)
+            core.on_recording_state(False, t0 + 0.3)
+            core.discard()
+    finally:
+        stop.set()
+        for th in ts:
+            th.join()
+    assert errors == []
+
+
+def test_writer_handshake_failure_kills_child_and_closes_log(tmp_path):
+    """T-05：写入进程握手超时 / 失败时，子进程被结束、日志句柄关闭，不留孤儿进程。"""
+    import sys
+    from micromani_hw.recording.writer_client import SubprocessWriter, WriterError
+    script = tmp_path / "silent.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    created = []
+    real_init = SubprocessWriter.__init__
+
+    def spy(self, *a, **k):
+        created.append(self)
+        return real_init(self, *a, **k)
+    SubprocessWriter.__init__ = spy
+    try:
+        with pytest.raises(WriterError, match="无响应"):
+            SubprocessWriter(sys.executable, str(script), str(tmp_path / "w.log"), start_timeout_s=0.3)
+    finally:
+        SubprocessWriter.__init__ = real_init
+    w = created[0]
+    assert w.p.poll() is not None and w._log.closed
