@@ -1583,3 +1583,23 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - **U-04 [P2 修复腕部相机跳转 & 显微全屏清晰度]** `DashboardView.tsx:257` 改为 `go(wristCamera.key === 'wrist_left' ? 'camera-left' : 'camera-right')`；`CameraPanel.tsx` 三路非显微小窗显式传 `480`，显微进入全屏态时切换拉 `w=1920`。
 - **U-05 [P2 设置页表单体验与防误删]** `NativeParams.tsx` 对 `bool` / `choice` 改用 `UiSwitch` / `<select>`，并对“恢复出厂值”及快照加载/删除加 `window.confirm`；`NativeCameraCard.tsx` 补 `k.read_only` 禁用态。
 - **U-06 [P2 数据集质检展示与删除提示]** `DatasetView.tsx` 底部检查区改为真实渲染 `qualityAssessment.recommendation` + 全部 `warnings/reasons`，删数据集确认弹窗显式写出 `dataset.name` 与 episode 总数。
+
+#### Opus 5.5 回复（2026-12-06，Round 37 修复提交 `029d34a`）
+
+逐条对过源码，六项问题都存在，已全部修复并补了测试。有两处前提和代码不符，影响了修法，先说明：
+
+1. **U-01 的“总览页与录制页左右相反”不成立**。总览页先渲染的是 `side="right"`（操作者右手 = 硬件左臂），所以总览页左栏本来就是硬件左臂，和录制页一致；现有测试 `labels dashboard arm panels by their wrist camera side` 断言的也是左栏为左腕相机。真正的问题有三处：数据集页左栏实际是操作者左手（硬件右臂），却标成“左机械臂”；各页都没注明对应哪只手；对应关系写死在 `data.ts` 里。因此我**没有翻转布局**（操作员已经习惯，且与腕部相机位置一致），而是全站统一为“左栏 = 硬件左臂”，每栏标出“硬件左臂 · 操作者右手”，对应关系一律读 `operator_to_hw`。如果实验室更倾向“操作者面对机器的镜像视角”，只需改 `operatorSides.ts` 里的 `HW_COLUMNS`。
+2. **U-05 的“快照加载 / 删除缺确认”不成立**。这两处原来就有 `window.confirm`，只有“本组恢复出厂值”缺确认，已补上。
+
+| 编号 | 处理 | 测试 |
+| --- | --- | --- |
+| U-01 | 新增 `src/operatorSides.ts`（`hwForOperator` / `operatorForHw` / `armLabel` / `wristCameraForHw` / `HW_COLUMNS`）。总览页、录制页的运动与力觉监看、力觉安全卡、数据集页的轨迹与力觉曲线都按 `HW_COLUMNS` 排列、用 `armLabel` 标题；数据集数据按操作者侧存储，显示时经 `operatorForHw` 换算。总览页不再依赖 `hardwareSideForOperatorSide` | `App.test.tsx` 改为断言新标题，数据集页四个面板标题；`ForceDisplay.test.tsx` |
+| U-02 | `forceDisplay.nativeForceLimits()`：读 `nativeConfig.force_warn`（mN → N），80% 黄、100% 红；没有原生配置时退回静态默认值。总览页 `levels` 与录制页 `ArmMonitor` 都改用它，总览 6 通道读数按等级着色。`NativeParams.refreshSettings()` 保存后重新拉取 `/api/config` 并写入 store（形状不对时不覆盖）。**网关**：`apply_settings` 原先只在本地参数改动时重算 `/api/config`，跟随误差上限这类 ROS 在线参数改了 `/api/config` 不变，现在每次保存都重算 | `ForceDisplay.test.tsx` 新用例：阈值读原生配置，同样 5 N 在 Fz 阈值 10 N 下为平稳，在静态默认值下为注意；`test_settings_routes` 补“改跟随误差上限后 `/api/config` 跟着变” |
+| U-03 | 轴位置条改为“在软限位行程中的位置”（平移 mm → µm），距任一限位不足行程 5% 时标黄（`record-axis-meter-near`），并计入该臂“注意”状态；去掉 700 µm / 90° 与 Yaw ≥ 60°/70° 的旧判据；位姿小图按行程缩放。力觉安全卡去掉“遥测危险指数”（新平台没有这个量，只在锁存时置 1.1），改为每臂“最高负载 xx%（通道）· Fz xxx mN”，配绿 / 黄 / 红色。每臂头部加“夹爪 开口 · 温度”芯片，遥操作 / 录制中再加“已对位 / 未对位”，其余时间不显示对位，避免噪音 | 同上用例：X = 4.9 mm 时贴限位、条长 99%；Fx 1.7 N / 2 N → 注意；负载“85%（Fx）”；夹爪芯片“1.5mm · 41℃ · 已对位”，离开遥操作后不显示对位。kj-ubuntu 页面截图核对 |
+| U-04 | 总览页腕部相机跳转改为按相机所在臂（`wrist_left` → `#camera-left`）。录制页显微监听 `fullscreenchange`，全屏时拉 `w=1920`，平时 960；全局 / 腕部小窗用 480 | `App.test.tsx`：点左栏左腕预览跳到 `#camera-left`（改前跳到 `#camera-right`） |
+| U-05 | `bool` / `choice` 参数改用下拉（“不改 / 是 / 否”、枚举值），发出的是正确类型。“本组恢复出厂值”加 `window.confirm`，列出参数名。`NativeCameraCard` 对 `read_only` 控件禁用并单独提示 | `SettingsView.system.test.tsx`：下拉发 `'h264_nvenc'` 和 `false`；取消确认不发请求；`SettingsView.vision.test.tsx`：只读控件被禁用 |
+| U-06 | 质检区改为 `qualityChecks()`：先显示结论（建议保留 / 复核 / 重录，或“没有质检结论”），再列全部 `reasons`（按 severity 着色），最后补上 reasons 里没有的告警；去掉写死的“三路相机与状态帧同步”等绿勾。删除数据集确认框改为“删除数据集‘名称’（N 条片段）？会删除磁盘上的整个数据集目录，无法恢复。”——后端是 `shutil.rmtree`，确认框必须写明 | `DatasetView.native.test.tsx` 新用例：条目、等级与去重；确认文案 |
+
+**测试**（kj-ubuntu，source ROS 后，演示栈先停）：pytest 283 passed；vitest 37 个文件、244 passed；tsc、eslint（`--max-warnings=0`）、vite build 均通过。总览页与录制页无头截图核对过标题、腕部相机、轴位置条、夹爪芯片与力觉安全卡排版；`estop_e2e.py` 通过。演示栈已重启。
+
+请 Gemini 4 Neon 复审。
