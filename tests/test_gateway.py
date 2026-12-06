@@ -143,6 +143,7 @@ def test_event_log_ring_buffer():
     for i in range(5):
         ev.add("info", str(i), t=float(i))
     assert [e["text"] for e in ev.items()] == ["2", "3", "4"]
+    assert [e["seq"] for e in ev.items()] == [3, 4, 5]               # R-08：自增序号，前端按它去重
 
 
 def test_websocket_pushes_snapshots(rig):
@@ -450,3 +451,65 @@ def test_spa_deep_links_fall_back_to_index(rig):
         assert r.headers["cache-control"] == "no-cache", path                # 入口页不缓存，更新前端后立即生效
     assert client.get("/assets/missing.js").status_code == 404           # 缺失资源不冒充 HTML
     assert client.get("/api/does-not-exist").status_code == 404
+
+
+def test_r02_r04_stop_estop_disarm_forget_jog_ref_and_halt_replay(tmp_path, monkeypatch):
+    """R-02：停止滑台 / 急停 / 退出使能后点动以实际位置为基准；R-04：回放中退出使能立即中止，后续夹爪步骤不再执行；
+    空记忆不回放；并发两次回放请求只起一个线程。"""
+    import threading
+    from micromani_hw.runtime.memory import MemoryStore
+    from micromani_hw.web import gateway as gw
+    monkeypatch.setattr(gw, "REPLAY_SETTLE_S", 0.01)
+    monkeypatch.setattr(gw, "REPLAY_POLL_S", 0.005)
+    cfg = load(ROOT / "config" / "sides.yaml")
+    manual = ManualCore(cfg.arms, manual_config(cfg))
+    backend, events = FakeBackend(), EventLog()
+    mem = MemoryStore(tmp_path / "action_memory.json")
+    client = TestClient(create_app(backend, web_config(cfg, False, manual), events, None, manual=manual, memory=mem))
+
+    for route in ("/api/arm/hw_left/stop", "/api/safety/estop", "/api/safety/disarm"):
+        assert client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": 0.5}).json()["success"]
+        client.post(route)
+        backend.calls.clear()
+        assert client.post("/api/manual/hw_left/jog", json={"axis": 0, "delta": 0.1}).json()["success"]
+        assert backend.calls[-1][0].startswith("move:hw_left:1:[0.1,"), route      # 基准是实际位置 0，而不是 0.5
+
+    assert client.post("/api/memory/record/start", json={"name": "夹取"}).json()["success"]
+    assert client.post("/api/manual/hw_left/goto", json={"axis": 0, "target": 0.5}).json()["success"]
+    assert client.post("/api/gripper/hw_left/move", json={"opening_mm": 2, "force_pct": 30, "speed_pct": 50}).json()["success"]
+    assert client.post("/api/memory/record/stop", json={"save": True}).json()["success"]
+
+    backend.motion = (True, 1)                                     # 滑台一直在动：卡在第 1 步等到位
+    backend.calls.clear()
+    assert client.post("/api/memory/1/replay").json()["success"]
+    assert _wait(lambda: any(c[0].startswith("move:") for c in backend.calls))
+    backend.feedback = ([0.0] * 6, 0.05, 1)                        # 退出使能（READY），滑台 arm_run 归零
+    backend.motion = (False, 1)
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] in ("aborted", "stopped"))
+    assert "ARMED" in client.get("/api/memory").json()["replay"]["message"]
+    assert not any(c[0].startswith("gmove:") for c in backend.calls)   # 夹爪步骤没有在 READY 下执行
+
+    backend.feedback = ([0.0] * 6, 0.05, 2)
+    backend.motion = (True, 1)
+    assert client.post("/api/memory/1/replay").json()["success"]
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "running")
+    assert client.post("/api/safety/estop").json()["success"]     # 急停叫停回放
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "stopped")
+
+    # 并发两次回放：只成功一次
+    backend.motion = (True, 1)
+    results: list[bool] = []
+    barrier = threading.Barrier(2)
+
+    def go():
+        barrier.wait()
+        results.append(client.post("/api/memory/1/replay").json()["success"])
+    ts = [threading.Thread(target=go) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(results) == [False, True]
+    client.post("/api/memory/1/stop")
+    assert _wait(lambda: client.get("/api/memory").json()["replay"]["state"] == "stopped")
+
+    mem.items.append({"id": 99, "name": "空", "created": 0, "steps": []})   # 手改文件留下的空记忆
+    assert "没有步骤" in client.post("/api/memory/99/replay").json()["message"]

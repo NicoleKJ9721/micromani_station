@@ -657,15 +657,20 @@ function commitBackendFrame(set: TelemetryStoreSet, frame: TelemetryFrame, force
       || lastBackendHistoryCommitAt === 0
       || now - lastBackendHistoryCommitAt >= chartHistoryIntervalMs
     const nextFrame = !mockMode || state.dangerOverride === null ? frame : { ...frame, dangerIndex: state.dangerOverride }
-    const acknowledged = state.controlSafety.acknowledgeAfterFrame !== null
-      && backendSafetyFrameSequence > state.controlSafety.acknowledgeAfterFrame
-      && frame.halOk && frame.wsOk && frame.forceStatus?.safety?.latched === false
-    if (acknowledged) persistEmergencyIntent(false)
+    const unlatched = frame.halOk && frame.wsOk && frame.forceStatus?.safety?.latched === false
+    const safety = state.controlSafety
+    const acknowledged = unlatched && safety.acknowledgeAfterFrame !== null
+      && backendSafetyFrameSequence > safety.acknowledgeAfterFrame
+    // R-01：后端锁存 → 解锁发生在别处（设置页卡片、录制页、其他标签页、命令行），本页没走 acknowledgeSafety，也要同步释放。
+    const releasedElsewhere = !acknowledged && unlatched && safety.emergencyRequested && safety.latchObserved
+      && !safety.emergencyPending && !safety.acknowledging
+    if (acknowledged || releasedElsewhere) persistEmergencyIntent(false)
     historyCommitted = shouldCommitHistory
     return {
       tick: state.tick + 1,
       frame: nextFrame,
-      ...(acknowledged ? { controlSafety: { ...initialControlSafety(), generation: state.controlSafety.generation } } : {}),
+      ...(acknowledged || releasedElsewhere ? { controlSafety: { ...initialControlSafety(), generation: safety.generation } } : {}),
+      ...(releasedElsewhere ? { logs: appendLog(state.logs, makeLog('INFO', '后端急停锁存已在别处确认解除，界面同步解除锁定；伺服保持断开', '[SAFETY]')) } : {}),
       telemetryLink: {
         state: 'live',
         lastFrameReceivedAt: lastBackendFrameReceivedAt ?? now,
@@ -1150,16 +1155,15 @@ startBackend: () => {
       if (isNativeSnapshot(raw)) {
         // 原生快照 → 旧格式消息，逐条走下面原有的处理（B-35 过渡：页面迁完后直接读 store.native）
         set({ native: raw })
-        for (const message of translator.translate(raw)) handleWireMessage(JSON.stringify(message))
+        // R-08：翻译结果直接是对象，不再 stringify 后又 parse（20 Hz）
+        for (const message of translator.translate(raw)) handleWireMessage(message)
         return
       }
-      handleWireMessage(String(event.data))
+      handleWireMessage(raw)
     }
-    const handleWireMessage = (eventData: string) => {
-      const event = { data: eventData }
+    const handleWireMessage = (message: unknown) => {
       let telemetryMessage = false
       try {
-        const message: unknown = JSON.parse(String(event.data))
         if (!isWireRecord(message)) throw new Error('WebSocket 消息格式无效')
         if (leaseSession.receive(message)) return
         if (message.type === 'record_status' && isWireRecord(message.data)
@@ -1173,12 +1177,17 @@ startBackend: () => {
         }
         if (message.type === 'telemetry') {
           telemetryMessage = true
-          if (wireFrameIsLatched(message.data) && !get().controlSafety.emergencyRequested) {
-            persistEmergencyIntent(true)
-            set((state) => ({
-              controlSafety: { ...initialControlSafety(), generation: state.controlSafety.generation + 1, emergencyRequested: true },
-              autoRunning: false,
-            }))
+          if (wireFrameIsLatched(message.data)) {
+            if (!get().controlSafety.emergencyRequested) {
+              persistEmergencyIntent(true)
+              set((state) => ({
+                controlSafety: { ...initialControlSafety(), generation: state.controlSafety.generation + 1, emergencyRequested: true,
+                  latchObserved: true },
+                autoRunning: false,
+              }))
+            } else if (!get().controlSafety.latchObserved) {
+              set((state) => ({ controlSafety: { ...state.controlSafety, latchObserved: true } }))
+            }
           }
           const frame = parseTelemetryFrame(message.data)
           backendSafetyFrameSequence += 1
@@ -1301,7 +1310,7 @@ stopBackend: () => {
 /** 设置当前流程的对应状态。 */
 setLogPanelOpen: (open) => set({ logPanelOpen: open }),
 
-/** 鎻忚堪褰撳墠鏂规硶鐨勫姛鑳借竟鐣屻€?*/
+/** 急停：先发请求并接住失败，再上本地门闩（显示与存储异常不能阻断请求发送）。 */
 triggerEmergencyStop: () => {
     const generation = get().controlSafety.generation + 1
     // 先发急停并接住失败；显示订阅或存储异常不能使硬件请求根本没有发送。
@@ -1377,6 +1386,16 @@ setDangerOverride: (danger) => {
 /** 应用对应配置或状态。 */
 acknowledgeSafety: () => {
     if (!canAcknowledgeControlSafety(get())) return
+    const current = get()
+    if (!mockMode && current.native && current.frame.forceStatus?.safety?.latched === false && current.controlSafety.emergencyRequested) {
+      // 新鲜遥测显示后端没有急停锁存（急停请求没送达，或已在别处确认后本页刷新过）：后端无可确认，核验后释放本地意图。
+      persistEmergencyIntent(false)
+      set((state) => ({
+        controlSafety: { ...initialControlSafety(), generation: state.controlSafety.generation },
+        logs: appendLog(state.logs, makeLog('INFO', '已核验：后端不在急停锁存，解除界面锁定；伺服保持断开', '[SAFETY]')),
+      }))
+      return
+    }
     const generation = get().controlSafety.generation
     set((state) => ({ controlSafety: { ...state.controlSafety, acknowledging: true, emergencyError: null } }))
     void safetyRequestWithDeadline(acknowledgeSafetyApi())

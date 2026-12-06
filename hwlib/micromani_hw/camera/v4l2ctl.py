@@ -21,6 +21,7 @@ Runner = Callable[[list[str], float], tuple[int, str, str]]
 LINE = re.compile(r"^\s*(\w+)\s+0x([0-9a-fA-F]+)\s+\((\w+)\)\s*:\s*(.*)$")
 MENU = re.compile(r"^\s*(-?\d+):\s*(.+?)\s*$")
 KV = re.compile(r"(\w+)=(-?\w+)")
+FLAGS = re.compile(r"flags=([\w-]+(?:\s*,\s*[\w-]+)*)")     # R-07：“flags=read-only, inactive”整段取出
 # 先下发“开关 / 模式”类控件，再下发依赖它们的数值控件
 FIRST = ("auto_exposure", "exposure_auto", "white_balance_automatic", "white_balance_temperature_auto",
          "focus_automatic_continuous", "focus_auto", "exposure_dynamic_framerate")
@@ -45,11 +46,12 @@ class Control:
     default: int | None = None
     value: int | None = None
     inactive: bool = False
+    read_only: bool = False
     menu: dict[int, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {"name": self.name, "type": self.type, "min": self.min, "max": self.max, "step": self.step,
-                "default": self.default, "value": self.value, "inactive": self.inactive,
+                "default": self.default, "value": self.value, "inactive": self.inactive, "read_only": self.read_only,
                 "menu": [{"value": k, "label": v} for k, v in sorted(self.menu.items())]}
 
 
@@ -60,9 +62,11 @@ def parse_controls(text: str) -> list[Control]:
         if m:
             name, _cid, typ, rest = m.groups()
             kv = dict(KV.findall(rest))
+            fm = FLAGS.search(rest)
+            flags = {f.strip() for f in fm.group(1).split(",")} if fm else set()
             num = lambda k: int(kv[k]) if k in kv and re.fullmatch(r"-?\d+", kv[k]) else None   # noqa: E731
             c = Control(name, typ, num("min"), num("max"), num("step"), num("default"), num("value"),
-                        "inactive" in kv.get("flags", ""))
+                        "inactive" in flags, "read-only" in flags)
             if typ == "bool":
                 c.min, c.max, c.step = 0, 1, 1
             out.append(c)
@@ -173,7 +177,9 @@ class CameraControls:
 
     def reset(self, key: str) -> tuple[list[str], dict[str, Any]]:
         dev = self._device(key)
-        defaults = {c.name: c.default for c in list_controls(dev, self.run) if c.default is not None}
+        # R-07：只读控件写不进去；inactive 的数值控件受自动开关控制（自动曝光开着时写曝光会报错），一并跳过
+        defaults = {c.name: c.default for c in list_controls(dev, self.run)
+                    if c.default is not None and not c.read_only and not c.inactive}
         errors = set_controls(dev, defaults, self.run)
         self.store.clear(key)
         return errors, self.describe(key)

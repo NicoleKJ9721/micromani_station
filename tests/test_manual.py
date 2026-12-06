@@ -199,3 +199,42 @@ def test_loop_write_params_readback_and_gates():
     loop.set_teleop_active(True)
     with pytest.raises(PermissionError):
         loop.write_params([(0, "HIGH_SPD", 5.0)]).result(timeout=0)
+
+
+def test_move_all_rejected_plan_leaves_no_ref_and_nan_rejected():
+    """R-02：多轴定位中途越限整体拒单，不能留下“未执行的目标”作为点动基准；NaN / Inf 一律拒绝。"""
+    c = core()
+    bad = c.plan_move_all("hw_left", [5.0, 100.0, None, None, None, None], 1, ARMED, [0.0] * 6, 0.0, 0.0)
+    assert not bad.ok and "软限位" in bad.message
+    assert c.plan_jog("hw_left", 0, 0.5, 0.0, ARMED, [0.0] * 6, 0.0, 0.5).semantic_target == 0.5   # 不是 5.5
+    nan = float("nan")
+    assert "有限" in c.plan_jog("hw_left", 0, 0.1, nan, ARMED, [0.0] * 6, 0.0, 1.0).message
+    assert "有限" in c.plan_jog("hw_left", 0, nan, 0.0, ARMED, [0.0] * 6, 0.0, 1.0).message
+    assert "有限" in c.plan_goto("hw_left", 0, float("inf"), 0.0, ARMED, [0.0] * 6, 0.0, 1.0).message
+    assert "有限" in c.plan_goto("hw_left", 0, 1.0, nan, ARMED, [0.0] * 6, 0.0, 1.0).message
+    assert "有限" in c.plan_move_all("hw_left", [nan] + [None] * 5, 1, ARMED, [0.0] * 6, 0.0, 1.0).message
+    assert not c.plan_move_all("hw_left", [0.0] * 6, nan, ARMED, [0.0] * 6, 0.0, 1.0).ok
+    assert not c.plan_move_all("hw_left", [0.0] * 5, 1, ARMED, [0.0] * 6, 0.0, 1.0).ok
+
+
+def test_loop_write_params_rechecks_gate_validates_values_and_refreshes_cache():
+    """R-05：排队期间进入遥操作 → 循环线程里复检拒绝；NaN / ≤0 速度与当量拒绝；写当量 / ACC 后刷新换算缓存。"""
+    loop, sim, _ = make_loop()
+    fut = loop.write_params([(0, "HIGH_SPD", 6.0)])
+    loop.set_teleop_active(True)                                   # 排队期间进入遥操作
+    loop.step()
+    with pytest.raises(PermissionError):
+        fut.result(timeout=0)
+    assert sim.params[0][p.Para.HIGH_SPD] != 6.0
+    loop.set_teleop_active(False)
+    for bad in ([(0, "HIGH_SPD", float("nan"))], [(0, "ACC", 0.0)], [(1, "LOW_SPD", -1.0)], [(0, "HIGH_SPD", float("inf"))]):
+        with pytest.raises(ValueError):
+            loop.write_params(bad).result(timeout=0)
+    with pytest.raises(ValueError, match="大于 0"):
+        loop.write_params([(0, "ENCODER_EQUIV", 0.0)], expert=True).result(timeout=0)
+    out = run(loop, loop.write_params([(0, "ENCODER_EQUIV", 0.0002), (1, "PULSE_EQUIV", 0.0004), (2, "ACC", 40.0)], expert=True))
+    assert out["all_ok"]
+    assert loop.cfg.encoder_equiv[0] == pytest.approx(0.0002)
+    assert loop.cfg.pulse_equiv[1] == pytest.approx(0.0004)
+    assert loop.cfg.stop_acc[2] == pytest.approx(40.0)
+    assert out["results"][0]["readback"] == pytest.approx(0.0002, rel=1e-4)

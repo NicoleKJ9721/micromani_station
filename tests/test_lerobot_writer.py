@@ -134,6 +134,24 @@ def test_refuses_resume_with_different_features(tmp_path):
         SubprocessWriter(str(tmp_path / "nope" / "python"), str(SCRIPT), str(tmp_path / "w3.log"))
 
 
+def test_refuses_resume_when_camera_missing(tmp_path):
+    """R-06：原数据集有某路相机、本次没接（特征少了），open 就拒绝，不等到首帧 add_frame 才崩。"""
+    station = load(ROOT / "config" / "sides.yaml")
+    root = tmp_path / "ds"
+    two = RecorderConfig(cameras=(("global", 64, 48), ("wrist_left", 64, 48)))
+    core = RecorderCore(station, two, lambda: SubprocessWriter(str(PY), str(SCRIPT), str(tmp_path / "w1.log")), clock=lambda: 0.0)
+    assert core.set_dataset(str(root), "a", "")[0]
+    core.close()
+    one = RecorderConfig(cameras=(("global", 64, 48),))
+    other = RecorderCore(station, one, lambda: SubprocessWriter(str(PY), str(SCRIPT), str(tmp_path / "w2.log")), clock=lambda: 0.0)
+    ok, msg = other.set_dataset(str(root), "a", "")
+    assert not ok and "不一致" in msg and "wrist_left" in msg
+    other.close()
+    info = json.loads((root / "a" / "meta" / "appstation_info.json").read_text(encoding="utf-8"))
+    assert info["sessionHistory"]                                   # 原子写出的完整 JSON
+    assert not list((root / "a" / "meta").glob(".appstation_info.json.*.tmp"))
+
+
 def test_camera_frames_from_ring(tmp_path):
     """图像从共享内存帧环读进 LeRobot 视频特征（帧亮度随帧号递增，读回后单调）。"""
     import numpy as np

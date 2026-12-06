@@ -75,12 +75,14 @@ class RingWriter(_Ring):
         try:
             os.ftruncate(fd, size)
             mm = mmap.mmap(fd, size)
+            ino = os.fstat(fd).st_ino              # os.replace 不改 inode：用来判断路径上还是不是自己的文件
         finally:
             os.close(fd)
         mm[:HEADER.size] = HEADER.pack(MAGIC, VERSION, width, height, channels, slots, 0)
         os.replace(tmp, path)                     # 读者只会看到完整初始化过的文件
         super().__init__(path, mm, width, height, channels, slots)
         self.seq = 0
+        self._ino = ino
 
     def write(self, image: np.ndarray, t_mono: float, t_wall: float) -> int:
         if image.shape != self.shape or image.dtype != np.uint8:
@@ -97,9 +99,10 @@ class RingWriter(_Ring):
         return n
 
     def unlink(self) -> None:
+        """只删自己建的文件（R-07）：新写者（相机重连）已在同一路径重建时不能误删它的环。"""
         self.close()
         try:
-            if self.path.exists():
+            if os.stat(self.path).st_ino == self._ino:
                 self.path.unlink()
         except OSError:
             pass
@@ -112,7 +115,8 @@ class RingReader(_Ring):
         path = path or ring_path(key)
         fd = os.open(path, os.O_RDONLY)
         try:
-            size = os.fstat(fd).st_size
+            st = os.fstat(fd)                      # R-07：inode 取自实际映射的那个文件，不再关 fd 后按路径二次 stat
+            size, ino = st.st_size, st.st_ino
             mm = mmap.mmap(fd, size, prot=mmap.PROT_READ)
         finally:
             os.close(fd)
@@ -122,7 +126,7 @@ class RingReader(_Ring):
             raise ValueError(f"{path} 不是相机帧环（magic={magic!r} version={version}）")
         super().__init__(path, mm, w, h, c, slots)
         self.key = key
-        self._ino = os.stat(path).st_ino
+        self._ino = ino
 
     def stale(self) -> bool:
         """写者已重建环文件（或已退出删除）。"""

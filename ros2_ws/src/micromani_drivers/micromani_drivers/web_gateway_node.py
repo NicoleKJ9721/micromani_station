@@ -43,7 +43,7 @@ from micromani_hw.camera.v4l2ctl import CameraControls, CameraControlStore
 from micromani_hw.runtime.memory import MemoryStore
 from micromani_hw.runtime.origin import OriginStore
 from micromani_hw.web.datasets import DatasetStore
-from micromani_hw.settings import SettingsStore
+from micromani_hw.settings import BY_KEY, SettingsStore
 from micromani_hw.web.gateway import (ARM_ACTIONS, FORCE_ACTIONS, GRIPPER_ACTIONS, RECORDER_ACTIONS, SAFETY_ACTIONS, EventLog,
                                       Previewer, create_app, web_config)
 from micromani_msgs.msg import (ArmState, CameraStatus, ForceStatus, GripperCommand, GripperState, RecorderStatus, SafetyStatus,
@@ -141,8 +141,14 @@ class WebGatewayNode(Node):
         self._home_clients = {hw: self.create_client(Home, f"/{hw}/arm/home", callback_group=group) for hw in self.hw_sides}
         manual = ManualCore(cfg.arms, manual_config(cfg))
         self._group = group
-        self._param_clients: dict[str, object] = {}
-        self._json_clients: dict[str, object] = {}
+        # R-04：参数设置与 JSON 服务的客户端也在启动时预建（之前在 HTTP 线程里惰性 create_client，
+        # 与执行器并发遍历 Node 的实体列表有竞态）
+        param_nodes = sorted({node for st in BY_KEY.values() for node, _p in st.live})
+        self._param_clients: dict[str, object] = {
+            n: self.create_client(SetParameters, f"/{n}/set_parameters", callback_group=group) for n in param_nodes}
+        json_services = [f"/{hw}/arm/write_params" for hw in self.hw_sides]
+        self._json_clients: dict[str, object] = {
+            n: self.create_client(JsonCall, n, callback_group=group) for n in json_services}
         settings = SettingsStore(cfg_path)
         origins = OriginStore(settings.path.with_name("work_origin.json"))
         camera_ctl = CameraControls(CameraControlStore(settings.path.with_name("camera_controls.json")),
@@ -301,9 +307,8 @@ class WebGatewayNode(Node):
 
     def call_set_params(self, node, params, timeout_s):
         cli = self._param_clients.get(node)
-        if cli is None:
-            cli = self._param_clients[node] = self.create_client(SetParameters, f"/{node}/set_parameters",
-                                                                 callback_group=self._group)
+        if cli is None:                                     # 不在 HTTP 线程里建实体
+            return False, f"节点 {node} 不在可在线设置的名单里"
         req = SetParameters.Request()
         req.parameters = [Parameter(name, value=v).to_parameter_msg() for name, v in params.items()]
         if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
@@ -319,8 +324,8 @@ class WebGatewayNode(Node):
 
     def call_json(self, service, request, timeout_s):
         cli = self._json_clients.get(service)
-        if cli is None:
-            cli = self._json_clients[service] = self.create_client(JsonCall, service, callback_group=self._group)
+        if cli is None:                                     # 不在 HTTP 线程里建实体
+            return False, f"服务 {service} 不在白名单里", None
         if not cli.wait_for_service(timeout_sec=min(0.5, timeout_s)):
             return False, f"服务 {service} 不可用（对应节点未启动？）", None
         done = threading.Event()

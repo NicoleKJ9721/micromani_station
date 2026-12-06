@@ -141,3 +141,26 @@ def test_previewer_jpeg(tmp_path):
     assert seq == 1 and dec.shape == (24, 32, 3) and dec[12, 16, 2] > 150 and dec[12, 16, 0] < 60   # BGR 解码后红在第 2 通道
     assert pv.jpeg("global", 32)[1] is jpg                               # 同一帧同一宽度不重复编码
     w.unlink()
+
+
+def test_ring_inode_race_and_unlink_only_own_file(tmp_path, monkeypatch):
+    """R-07：读者打开期间写者重建了环文件 → 读者判为 stale（inode 取自实际映射的文件）；
+    旧写者退出时不能删掉新写者刚建的环。"""
+    from micromani_hw.camera import ring as ring_mod
+    p = tmp_path / "ring"
+    w1 = RingWriter("t", 8, 6, 3, slots=2, path=p)
+    real_close, holder = ring_mod.os.close, {}
+
+    def close_then_rebuild(fd):
+        real_close(fd)
+        if "w2" not in holder:                                   # 读者关 fd 的瞬间，写者重建
+            holder["w2"] = None
+            holder["w2"] = RingWriter("t", 4, 4, 3, slots=2, path=p)
+    monkeypatch.setattr(ring_mod.os, "close", close_then_rebuild)
+    r = RingReader("t", p)
+    monkeypatch.setattr(ring_mod.os, "close", real_close)
+    assert r.shape == (6, 8, 3) and r.stale()                    # 映射的是旧文件，必须判过期，不会读死帧
+    w1.unlink()                                                  # 旧写者退出
+    assert p.exists() and RingReader("t", p).shape == (4, 4, 3)  # 新写者的环还在
+    holder["w2"].unlink()
+    assert not p.exists()

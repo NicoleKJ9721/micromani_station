@@ -11,6 +11,7 @@ SDK 以模块形式注入，单测用假 SDK，不需要真的装 xrobotoolkit_s
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -47,6 +48,8 @@ def _pose(raw: Any) -> tuple[float, ...]:
 
 def _tracked(pose: tuple[float, ...]) -> bool:
     """SDK 在没收到过数据时返回全 0；四元数模长接近 1 才算有效位姿。"""
+    if not all(math.isfinite(v) for v in pose[:7]):     # R-10：平移 NaN 不能靠四元数模长漏过去
+        return False
     qn = sum(v * v for v in pose[3:7])
     return 0.5 < qn < 1.5
 

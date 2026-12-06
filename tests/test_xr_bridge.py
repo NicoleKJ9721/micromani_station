@@ -98,6 +98,8 @@ def test_sdk_exception_is_counted_not_raised():
     ([0, 0, 0, 0.7071, 0, 0, 0.7071], True),
     ([0.0] * 7, False),
     ([1, 2, 3], False),                                         # 长度不对
+    ([float("nan"), 0, 0, 0, 0, 0, 1], False),                  # R-10：平移 NaN
+    ([0, 0, 0, 0, 0, float("inf"), 1], False),
 ])
 def test_tracked_heuristic(pose, ok):
     sdk = FakeSdk()

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import copy
+import math
 import os
 
 import yaml
@@ -154,6 +155,16 @@ def parse(data: dict) -> StationConfig:
                              _port(r["pgea"], f"{hw}.pgea") if r.get("pgea") else None,
                              axis_map, sign, _vec(r, "enabled_axes", hw, bool), lo, hi,
                              _port(hk, f"{hw}.hkvl") if hk else None, fsign)
+    # R-09：全站串口查重（6 路：两臂 × mc600 / pgea / hkvl）；两个节点抢同一个串口只会互相打断
+    seen: dict[str, str] = {}
+    for hw, a in arms.items():
+        for kind, pc in (("mc600", a.mc600), ("pgea", a.pgea), ("hkvl", a.hkvl)):
+            if pc is None:
+                continue
+            where = f"{hw}.{kind}"
+            if pc.port in seen:
+                raise ConfigError(f"串口 {pc.port} 重复：{seen[pc.port]} 与 {where}")
+            seen[pc.port] = where
     op = data.get("operator_to_hw") or {}
     if not set(op) <= set(OPERATOR_SIDES):
         raise ConfigError("operator_to_hw 只能有 left / right")
@@ -166,7 +177,33 @@ def parse(data: dict) -> StationConfig:
     nodes = data.get("nodes") or {}
     if not isinstance(nodes, dict):
         raise ConfigError("nodes 必须是映射")
+    tm = nodes.get("teleop_mapper") or {}
+    for key in ("left_frame", "right_frame"):
+        if key in tm:
+            _check_rotation(tm[key], f"nodes.teleop_mapper.{key}")
     return StationConfig({o: op.get(o, "") or "" for o in OPERATOR_SIDES}, arms, nodes, _cameras(data.get("cameras")))
+
+
+def _check_rotation(raw: Any, where: str, tol: float = 1e-3) -> None:
+    """R-09：left_frame / right_frame 同时作用于平移和旋转向量，必须是真旋转 R ∈ SO(3)（RᵀR = I，det R = +1）。
+    旋转向量是轴向量：镜像阵（det = −1）作用到它上面要多乘 det，单轴反向写进 frame 会让三轴旋转全部反号；
+    单轴反向请写在 arms.*.axis_sign。"""
+    try:
+        m = [float(x) for x in raw]
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where} 须为 9 个数（行优先 3×3）") from None
+    if len(m) != 9 or not all(math.isfinite(x) for x in m):
+        raise ConfigError(f"{where} 须为 9 个有限数（行优先 3×3）：{raw}")
+    r = [m[0:3], m[3:6], m[6:9]]
+    for i in range(3):
+        for j in range(3):
+            dot = sum(r[k][i] * r[k][j] for k in range(3))
+            if abs(dot - (1.0 if i == j else 0.0)) > tol:
+                raise ConfigError(f"{where} 不是正交阵（RᵀR ≠ I）：{raw}")
+    det = (r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+           + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]))
+    if abs(det - 1.0) > tol:
+        raise ConfigError(f"{where} 行列式为 {det:+.3f}，须为 +1（镜像阵会让旋转反号；单轴反向请用 axis_sign）")
 
 
 def _cameras(raw: Any) -> dict[str, Any]:

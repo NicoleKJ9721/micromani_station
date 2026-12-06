@@ -7,8 +7,14 @@
  * 门控（只在 ARMED 运动、越软限位拒绝……）全部在原生后端，前端不再持有“控制租约”。
  */
 
+/**
+ * R-08：生产构建由网关本身（8080 或 web_port）托管，默认同源——SSH 端口转发、改端口都能用；
+ * 开发（vite 5173）默认同主机 8080。VITE_NATIVE_BASE 可显式覆盖。
+ */
 export const nativeBase: string = import.meta.env.VITE_NATIVE_BASE
-  || `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_NATIVE_PORT || '8080'}`
+  || (import.meta.env.DEV || import.meta.env.MODE === 'test'
+    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_NATIVE_PORT || '8080'}`
+    : window.location.origin)
 export const nativeWsUrl: string = `${nativeBase.replace(/^http/, 'ws')}/ws`
 
 export type HwSide = 'hw_left' | 'hw_right'
@@ -61,7 +67,7 @@ export interface NativeSnapshot extends Rec {
   force_status?: Partial<Record<HwSide, Rec | null>>
   recorder?: Rec
   cameras?: Record<string, Rec | null>
-  events?: Array<{ t?: number; level?: string; text?: string }>
+  events?: Array<{ seq?: number; t?: number; level?: string; text?: string }>
 }
 
 /** {success, message} 回包。 */
@@ -122,7 +128,14 @@ export function semanticUi(cfg: NativeConfig | null, hw: HwSide, physical: unkno
 /** 每条连接一个：记住上次的录制状态与事件时刻，只发变化。 */
 export class NativeWireTranslator {
   private t0 = performance.now()
-  private lastEventT = Date.now() / 1000
+  /** R-08：按服务端自增 seq 去重（不依赖浏览器时钟）；首份快照只记位置、不回放历史。 */
+  /** R-08：臂 / 夹爪离线时保持最后一次在线读数（离线由 motionEnabled=null、夹爪 ok=false 表示），不显示假的 0。 */
+  private lastJoints: Record<HwSide, number[]> = { hw_left: [0, 0, 0, 0, 0, 0], hw_right: [0, 0, 0, 0, 0, 0] }
+  private lastGrip: Record<HwSide, number> = { hw_left: 0, hw_right: 0 }
+  private started = false
+  private lastSeq: number | null = null
+  /** 兼容无 seq 的旧网关：按 t|text 去重。 */
+  private seenKeys: Set<string> | null = null
   private lastRecord = ''
   private logId = 0
   private hz = 0
@@ -153,14 +166,30 @@ export class NativeWireTranslator {
       this.lastRecord = key
       out.push({ type: 'record_status', data: rs })
     }
-    for (const e of snap.events ?? []) {
+    for (const e of this.newEvents(snap.events ?? [])) {
       const t = num(e.t)
-      if (t <= this.lastEventT) continue
-      this.lastEventT = t
       out.push({ type: 'log', data: { id: ++this.logId, ts: Math.round(t * 1000), channel: '[BACKEND]',
         level: LEVEL[e.level ?? 'info'] ?? 'INFO', msg: String(e.text ?? '') } })
     }
     return out
+  }
+
+  private newEvents(events: NonNullable<NativeSnapshot['events']>): NonNullable<NativeSnapshot['events']> {
+    const first = !this.started
+    this.started = true
+    if (events.every((e) => typeof e.seq === 'number' && Number.isFinite(e.seq))) {
+      const maxSeq = events.length ? Math.max(...events.map((e) => e.seq as number)) : 0
+      if (this.lastSeq === null) { this.lastSeq = maxSeq; return [] }      // 首份快照（或刚换成带 seq 的网关）只记位置
+      if (maxSeq < this.lastSeq) this.lastSeq = 0                   // 网关重启：seq 从头计
+      const since = this.lastSeq
+      this.lastSeq = Math.max(this.lastSeq, maxSeq)
+      return events.filter((e) => (e.seq as number) > since)
+    }
+    const keys = events.map((e) => `${num(e.t)}|${e.level ?? ''}|${e.text ?? ''}`)
+    const seen = this.seenKeys ?? new Set<string>()
+    const fresh = first ? [] : events.filter((_, i) => !seen.has(keys[i]))
+    this.seenKeys = new Set(keys)                                   // 只保留当前窗口，内存有界
+    return fresh
   }
 
   frame(snap: NativeSnapshot): Rec {
@@ -180,14 +209,17 @@ export class NativeWireTranslator {
       const side = SIDE_OF[hw]
       const arm = snap.arms?.[hw]
       const online = fresh(arm) && Boolean(arm.online)
-      joints.push(...semanticUi(cfg, hw, rec(arm)?.cmd_pos))
+      if (online && Array.isArray(rec(arm)?.cmd_pos)) this.lastJoints[hw] = semanticUi(cfg, hw, rec(arm)?.cmd_pos)
+      joints.push(...this.lastJoints[hw])
       const en = online ? ENABLED_STATES.has(state) : null
       motionEnabled[side] = en
-      axisEnabled[side] = [en, en, en, en, en, en]
-      axisConfirmed[side] = Array(6).fill(Boolean(en))
+      const axisOn = [0, 1, 2, 3, 4, 5].map((i) => cfg?.arms[hw]?.enabled_axes?.[i] !== false)
+      axisEnabled[side] = axisOn.map((on) => (on ? en : false))           // 未启用的轴恒为 false
+      axisConfirmed[side] = axisOn.map((on) => on && Boolean(en))
       const g = rec(snap.grippers?.[hw])
       const gOk = fresh(g) && Boolean(g.online)
-      grip.push(num(g?.opening_mm))
+      if (gOk && Number.isFinite(Number(g.opening_mm))) this.lastGrip[hw] = num(g.opening_mm)
+      grip.push(this.lastGrip[hw])
       gripSides[side] = { ok: gOk, connected: gOk, enabled: gOk && Boolean(g?.enabled) && !g?.disable_latched,
         initialized: gOk && Boolean(g?.initialized), positionMm: g ? num(g.opening_mm) : null,
         temperatureC: g ? num(g.temperature_c) : null, message: g ? String(g.error_text ?? '') : '离线' }
@@ -226,7 +258,7 @@ export class NativeWireTranslator {
       motionEnabled, motionAxisEnabled: axisEnabled, motionAxisEnabledConfirmed: axisConfirmed,
       forceLeft: forces.left, forceRight: forces.right,
       forceStatus: { source: 'hkvl_serial', sides: forceSides,
-        safety: { latched, canAcknowledge: latched, reason: latched ? String(safety.last_estop_source ?? '') : '' },
+        safety: { latched, canAcknowledge: true, reason: latched ? String(safety.last_estop_source ?? '') : '' },
         calibration: { state: 'ready', progress: 100 }, compliance: { enabled: false } },
       gripperStatus: { running: Object.values(gripSides).some((s) => Boolean(rec(s)?.ok)), sides: gripSides },
       dangerIndex: latched ? 1.1 : 0,

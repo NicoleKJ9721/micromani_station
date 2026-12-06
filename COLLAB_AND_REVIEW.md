@@ -4,6 +4,7 @@
 - **协作双方**：
   - **Claude Opus 5.5（主开发 / Implementation Owner）**：负责各模块编码实现、单测/联调测试、ROS 2 节点与 Web 上位机落地。
   - **Gemini 4 Carbon High（架构与协议审查 / 多维度评分 Owner）**：负责跨 SDK/二进制反编译核验、安全性与实时性审查、里程碑验收及多维度量化评分（仅使用 Carbon High 模型独立评审）。
+- **Round 35（2026-12-06）**：Gemini 4 Neon 全栈审查 R-01 ~ R-10，见第七节。
 - **最后更新**：2026-12-02（Round 1 初始全面审查，针对 Commit `6b3837d`）
 
 ---
@@ -1357,3 +1358,105 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 - 同步删除只服务旧动作的模块：stores/motionCommands.ts、gripperDisplay.ts、manualMotionLimits.ts、manualSpeed.ts、motionReturnReady.ts 及对应用例；utils/controlSafety.ts 去掉旧动作的门控分支。
 - 急停用例：删掉的 12 个里，两个核心行为补回（发送失败保留门闩且不伪造已停反馈、仍可再次急停；失败后页面重载仍保留急停意图），其余对应的旧动作已不存在。
 - 验证：tsc、lint 通过；vitest 228 passed；模拟站真实页面上点“全局急停”→ safety 进入 ESTOP_LATCHED → 点“确认安全态”→ 回到 READY。
+
+---
+
+## 七、Round 35 全栈审查（Gemini 4 Neon，2026-12-06，基线 `30bfe8fa`）
+
+> 原文由 Gemini 4 Neon 写入时覆盖了整份协作档案；2026-12-06 按 KJ 要求恢复第零–六节历史，审查原文（标题降一级）放在本节，Opus 5.5 的修复回复写在本节末尾“协作回复区”。
+
+> **审查基线**：`kj-ubuntu:/home/nkj/Projects/micromani_station` · Commit `30bfe8fa`（全仓库 46 次提交；261 pytest + 228 vitest）  
+> **审查日期**：2026-12-06 · **当前轮次**：Round 35（待 `Opus 5.5` 修复后复审）  
+> **全项目进度**：**86 / 100**（M1–M5 模拟器全栈打通，待清零本轮缺陷 + 迁往 `kj-4090` 接真机标定）
+
+---
+
+### 一、全栈六维量化评分：**90.0 / 100（A）**
+
+| 评审维度 | 权重 | 得分 | 关键依据 |
+| :--- | :---: | :---: | :--- |
+| 架构解耦与纯度 | 20% | **96** | 零 ROS 纯 Python 核心（`hwlib`）+ 薄壳节点 + `config/sides.yaml` 单一真相源 + 独立 Py3.12 LeRobot 写盘子进程 + 删 18082 兼容层直连 8080、旧前端 store 瘦身 56%（3247→1414 行），架构克制干净。 |
+| 安全边界与防误操作 | 25% | **85** | 底层急停双通道、B-23 夹爪对位接管、B-24 光学跳变重捏扎实；扣分项为**前端急停复位永久锁死死锁（P0）**、`manual.py` `_ref` 残留、回放竞态与 `disarm` 后夹爪误动、手动面板丢失回零/大行程二次确认。 |
+| 实时性与并发可靠性 | 15% | **89** | 共享内存 seqlock 帧环、HKVL 1 kHz 两段非阻塞去皮、双 SIGINT 保护扎实；扣分项为 `RingReader` inode 竞态、`web_gateway_node` 跨线程惰性建 ROS 客户端、`replay_box` 无锁。 |
+| 数据契约与采集质量 | 15% | **90** | LeRobot v3 契约、双旁路 parquet、三级质检与每条 `finalize+resume` 断电保护优秀；扣分项为**长时夹持 1 s 后夹爪 `action` 失真**、停止录制吞 `ERROR`、续写漏检缺相机。 |
+| 旧前端迁移与部署 | 15% | **88** | 保留旧界面操作习惯并彻底剥离 Omega.7 / EPG006 / Nano-17 包袱；扣分项为急停复位死锁、`nativeBase` 写死 `:8080`、浏览器本地时钟过滤服务端事件日志。 |
+| 自动化测试与工程化 | 10% | **95** | 261 pytest（含真实多节点 launch 冒烟、LeRobot 写盘读回、HKVL 真机抓包）+ 228 vitest + `tsc/eslint` 全绿。 |
+
+---
+
+### 二、问题总览与修复追踪表
+
+| 编号 | 级别 | 模块与位置 | 问题摘要 | 状态 |
+| :---: | :---: | :--- | :--- | :---: |
+| **R-01** | **P0** | `NativeSafetyCards.tsx` / `NativeRecordPanel.tsx` / `stores/telemetry.ts` / `SafetyOverlay.tsx` | 设置页与录制页“复位确认”绕过 store，导致顶栏急停锁死与红框永久死锁（F5 无效） | 待修复 |
+| **R-02** | **P1** | `runtime/manual.py` / `web/gateway.py` | `plan_move_all` 越限拒单提前污染 `_ref`；`arm/stop` 与急停未 `forget()`；缺 `isfinite` 校验 | 待修复 |
+| **R-03** | **P1** | `recording/core.py` / `runtime/teleop.py` | 夹爪按变化发布，长时夹持 >1 s 后 `action` 回退实测开口，污染微抓取策略训练数据 | 待修复 |
+| **R-04** | **P1** | `web/gateway.py` / `web_gateway_node.py` | 动作回放 `replay_box` 无锁双线程竞态、`disarm` 后夹爪继续动作；HTTP 线程惰性建 ROS 客户端 | 待修复 |
+| **R-05** | **P1** | `runtime/arm_loop.py` / `NativeManualPanel.tsx` | `_do_write_params` 队列内未复检安全态/未刷缓存；手动页丢回零与大行程二次确认、切侧未清输入 | 待修复 |
+| **R-06** | **P2** | `recording/core.py` / `tools/lerobot_writer.py` | 停止录制 `tick()` 异常被无条件覆写为 `PENDING`；续写漏检缺相机；`appstation_info` 非原子写盘 | 待修复 |
+| **R-07** | **P2** | `camera/ring.py` / `camera/v4l2ctl.py` | `RingReader` 关 `fd` 后二次 `stat` 存在 inode 竞态；`v4l2ctl` 多标志正则截断 `read-only, inactive` | 待修复 |
+| **R-08** | **P2** | `api/nativeWire.ts` / `stores/telemetry.ts` | `nativeBase` 写死 `:8080`；浏览器本地时钟过滤服务端日志导致时钟偏差时丢日志；20 Hz 双重 JSON 编解码 | 待修复 |
+| **R-09** | **P2** | `config.py` / `station.launch.py` | 缺 `frame` 的 $SO(3)$ 手性校验（防真机标定镜像阵致三轴旋转反号）、6 路串口查重、`teleop:=false` 静音 | 待修复 |
+| **R-10** | **P3** | `teleop.py` / `xr_bridge.py` / `datasets.py` / `nativeStatus.ts` / `Mc600ParamsCard.tsx` | 运行中夹爪离线重置对位、XR 位姿 `isfinite`、`split` 允许 `0.0`、安全文案/相机掉帧色/写 ROM 确认 | 待修复 |
+
+---
+
+### 三、P0 / P1 必改缺陷详情与修复方案（上真机前必清零）
+
+#### R-01 [P0] 前端急停复位永久锁死死锁
+- **位置**：`web/frontend/src/views/settings/native/NativeSafetyCards.tsx:34-35`、`components/record/NativeRecordPanel.tsx:29, 108, 115`、`stores/telemetry.ts:1175, 1304-1390`、`SafetyOverlay.tsx:16`、`GlobalEmergencyStopButton.tsx:18`。
+- **根因与复现**：任意来源进入急停锁存后，`stores/telemetry.ts:1175` 自动将 `controlSafety.emergencyRequested = true` 并写入 `localStorage`（`persistEmergencyIntent(true)`）。但 `NativeSafetyCard` 与 `NativeRecordPanel` 的“复位确认”直接调 `nativePost('/api/safety/ack')`，绕过 `store.acknowledgeSafety()`；后端解锁回到 `READY` 后，`SafetyOverlay` 闪烁红框与顶栏“安全锁定”按钮因 `emergencyRequested === true` 永久卡死；再点顶栏“确认安全态”会因后端已在 `READY` 返回 `{success: false}` 拒绝，导致 `emergencyRequested` 与 `localStorage` 即使 F5 刷新也永远无法解除。另两处“急停”按钮也未走 `store.triggerEmergencyStop()`，断网失败时无法触发本地保护门闩与“请使用实体急停”告警。
+- **修复**：① 两处“急停 / 复位确认”全部改为调用 `useTelemetryStore` 的 `triggerEmergencyStop()` / `acknowledgeSafety()`；② 在 `telemetry.ts` 中，当后端送达已核验的 `latched: true → false` 跳变且无 `emergencyError` 时，允许同步清除本地 `emergencyRequested` 与 `localStorage`（兼容多标签页/命令行解锁）。
+
+#### R-02 [P1] 手动点动参考 `_ref` 污染与 NaN 速度透传
+- **位置**：`hwlib/micromani_hw/runtime/manual.py:90, 118, 146-156`、`hwlib/micromani_hw/web/gateway.py:348, 393, 939`。
+- **根因**：① `plan_move_all` 在校验软限位的循环内就提前写入 `self._ref[(arm, i)] = (now, t)`；若后几轴越限整体拒单（且 `gateway.py:op_move_all` 未调 `manual.forget(hw)`），前几轴已把**未执行的原点目标**写入 `_ref`，2 秒内点击微步点动会直接向未执行的原点猛跳；② `gateway.py:arm_action("stop")` 与 `safety_action("estop"|"disarm")` 未调用 `manual.forget(...)`，中途停止后 2 秒内点动会按被中止的旧目标续跳；③ `plan_jog`/`plan_goto` 未检查 `math.isfinite()`，`speed=NaN` 可绕过 `< 0 / > max_speed` 检查下发控制器。
+- **修复**：`plan_move_all` 全部校验通过后再统一写入 `self._ref`；`arm_action("stop")` 与 `safety_action("estop"|"disarm")` 立即调用 `manual.forget(...)`；所有 `delta`/`target`/`speed` 增加 `math.isfinite()` 校验。
+
+#### R-03 [P1] 长时夹持 >1 s 后夹爪 `action` 回退实测开口（污染策略训练数据）
+- **位置**：`hwlib/micromani_hw/recording/core.py:318-319`、`hwlib/micromani_hw/runtime/teleop.py:430-445`。
+- **根因**：`teleop_mapper` 仅在扳机变化 `≥ 0.05 mm` 时发一次 `GripperCommand`，但录制器 `assemble()` 取 `grip_cmd` 超过 `action_stale_s = 1.0 s` 即回退为实测开口 `gap`。夹紧刚性微零件（如指令 `1.5 mm` 施压、实测被零件顶在 `2.1 mm`）搬运超过 1 秒后，`action` 会从 `1.5 mm` 跳变成 `2.1 mm`（不施压），训练 ACT / Diffusion Policy 会学到“夹住 1 秒后松爪”导致真机掉件。
+- **修复**：`teleop_mapper` 在 `gripper_synced` 期间按 2–5 Hz 低频保活重发当前夹爪指令（`GripperLoop` 已有 `0.01 mm` 去重，零额外串口流量），或在 `RecorderCore` 处于遥操作录制期间保持末次有效 `GripperCommand`（离开遥操作/失同步清空）。
+
+#### R-04 [P1] 动作回放双线程竞态、`disarm` 后夹爪继续动作、HTTP 线程惰性建 ROS 客户端
+- **位置**：`hwlib/micromani_hw/web/gateway.py:533-548, 631-650`、`ros2_ws/src/micromani_drivers/micromani_drivers/web_gateway_node.py:301-304, 319-321`。
+- **根因**：① `memory_action("replay")` 对 `replay_box` 无锁保护，双击可并发拉起两个 `_replay_thread` 且前一个线程句柄被覆盖无法停止；`item["steps"][0]` 缺空数组保护；② `_wait_done` 等待到位期间未检查 `state == ARMED`，且 `estop`/`disarm`/`arm/stop` 未触发 `rep.stop_req.set()`；若中途 `disarm`，`arm_run` 归零被误判到位，紧随其后的 `gripper` 步骤（`op_gripper` 未校验 `ARMED`）仍会在 `READY` 态执行；③ `web_gateway_node` 的 `call_set_params` 与 `call_json` 在 FastAPI 线程池中惰性调用 `self.create_client(...)`，违反节点第 131 行自身约束，存在 rclpy 并发遍历 `Node._clients` 风险。
+- **修复**：`replay_box` 加锁保护并判空 `steps`；`_wait_done` 与 `_run_step`（含 `gripper`）全程检查 `state == ARMED`，`estop`/`disarm`/`arm/stop` 主动置位 `stop_req`；`web_gateway_node.__init__` 预建所有 `_param_clients` 与 `_json_clients`。
+
+#### R-05 [P1] MC600 参数写安全复检缺失与手动面板防误触回退
+- **位置**：`hwlib/micromani_hw/runtime/arm_loop.py:251-307`、`web/frontend/src/views/settings/native/NativeManualPanel.tsx:31, 64-68, 125, 138`。
+- **根因**：① `ArmLoop._do_write_params` 在串口循环线程执行前未复检 `_teleop_active` 与 `_gate_closed`（`_manual_call` 有复检），未校验 `math.isfinite(v)` 与速度/加速度/当量 `> 0`，且写入 `ENCODER_EQUIV` 后未刷新 `self._encoder_equiv` 缓存；② `NativeManualPanel` 迁入旧界面时丢失了“机械回零二次确认”与“大行程定位（>1 mm / >5°）确认 + 越限标红”，且切换 `操作者左手/右手` 时未清空 `targets` 与 `homeMask`，易把一臂输入误发给另一臂。
+- **修复**：`_do_write_params` 循环内复检安全态 + 数值校验 + 写 `ENCODER_EQUIV` 后同步刷新缓存；`NativeManualPanel` 补回机械回零与大行程二次确认、超软限位标红禁用，并在切换操作手时清空 `targets` 与 `homeMask`。
+
+---
+
+### 四、P2 / P3 工程隐患与细节打磨清单
+
+#### R-06 [P2] 录制状态机异常吞没与 LeRobot 写盘一致性
+- **位置**：`hwlib/micromani_hw/recording/core.py:229-233`、`tools/lerobot_writer.py:70-74, 117, 176, 197`。
+- **问题与修复**：① `on_recording_state` 停止录制调用 `self.tick(..., final=True)` 若写入进程异常将 `self.state` 置为 `ERROR`，第 232 行无条件覆盖 `self.state = PENDING` 吞掉异常，应加 `if self.state == RECORDING:`；② `lerobot_writer.open()` 续写只检查多出特征 `set(feats) - set(info["features"])`，未检缺失特征（如原数据集 4 相机、本次只启 3 相机时 `open` 放行到首帧 `add_frame` 才崩），应校验所有 `observation.images.*` 与必选特征集合完全匹配；③ `_write_app_info()` 与 `save()` 写 `appstation_info.json` 应统一持 `episodes.locked()` 并用临时文件 `os.replace` 原子落盘；`close()` 显式关闭 `self.rings`。
+
+#### R-07 [P2] 共享内存帧环 inode 竞态与 V4L2 多标志截断
+- **位置**：`hwlib/micromani_hw/camera/ring.py:100, 113-121`、`hwlib/micromani_hw/camera/v4l2ctl.py:24, 63, 174`。
+- **问题与修复**：① `RingReader.__init__` 在关闭 `fd` 后才调 `os.stat(path).st_ino`，若此时写者刚重建环文件，会记录新 inode 却映射旧文件导致 `stale()` 永假读死帧，应改为关 `fd` 前 `os.fstat(fd).st_ino`；`RingWriter.unlink()` 删前先比对 inode 防误删新写者文件（另 4K 32 槽占 796 MB `/dev/shm`，重建瞬态双份 1.6 GB，部署 `kj-4090` 时需确认 `/dev/shm` 配额）；② `v4l2ctl.py` `KV` 正则 `(\w+)=(-?\w+)` 遇到 `flags=read-only, inactive` 会截断在 `-`/`,`，导致漏判 `inactive` 与 `read-only`；`reset()` 应跳过 `read-only` 及依赖自动开关的 `inactive` 项。
+
+#### R-08 [P2] 前端跨端口部署失效、跨主机时钟偏移丢日志与 20 Hz 双重编解码
+- **位置**：`web/frontend/src/api/nativeWire.ts:10-11, 126, 156-161, 183-189`、`web/frontend/src/stores/telemetry.ts:1153`。
+- **问题与修复**：① `nativeBase` 写死 `:8080` 忽略 `window.location.port`，通过 SSH 端口转发或 `web_port` 修改端口访问时 API/WS 全错，生产构建（`!import.meta.env.DEV`）未设环境变量时应默认 `window.location.origin`；② `lastEventT = Date.now()/1000` 用浏览器本地时钟过滤服务端 `e.t`，客户端比 `kj-4090` 快几秒即丢光后端事件日志，建议后端 `EventLog` 分配自增整数 `seq`，前端按 `seq` 去重；③ `nativeWire.ts` 中 `joints`/`grip` 应按 `online`/`gOk` 区分离线态、`axisEnabled` 应读取 `cfg.arms[hw].enabled_axes`；`telemetry.ts:1153` 20 Hz 快照避免 `JSON.stringify` 后再 `JSON.parse`。
+
+#### R-09 [P2] 真机标定手性护栏（$SO(3)$）、全站串口查重与台架模式静音
+- **位置**：`hwlib/micromani_hw/config.py:parse()`、`ros2_ws/src/micromani_drivers/launch/station.launch.py`。
+- **问题与修复**：① 旋转向量是轴向量（$\boldsymbol{\omega}' = (\det M)M\boldsymbol{\omega}$），与平移共用 `left_frame / right_frame` 严格要求 $M \in SO(3)$（$R^T R \approx I$ 且 $\det R \approx +1$）；若真机标定（B-20）误把单轴反向写进 `frame`（$\det=-1$ 镜像阵）而非 `axis_sign`，三轴旋转将全部反号，需在 `config.py` 强制校验；② `parse()` 增加全站 6 路串口（`mc600`/`pgea`/`hkvl`）重复路径校验；③ `station.launch.py` 在 `teleop:=false` 时自动覆盖 `safety_supervisor.require_xr=False`，避免台架调试常驻 `"PICO 无数据"` 告警。
+
+#### R-10 [P3] 细节打磨
+1. `runtime/teleop.py:430`：进入 `TELEOP` 已对位后，若运行中夹爪短时离线/重初始化导致 `current is None`，同步清零 `s.gripper_synced = False` 强迫重对位。
+2. `runtime/xr_bridge.py:48`：`_tracked(pose)` 补 `all(math.isfinite(v) for v in pose)`，防平移 NaN 漏过。
+3. `web/datasets.py:348`：`split()` 比例校验 `v > 0` 改为 `v >= 0`，允许某分集（如 `test`）设为 `0`。
+4. `nativeStatus.ts:23, 68`：修正安全提示文案（`safety_supervisor` 不监视力觉与软限位），并为相机帧率 `< 90%` 补 `warn` 色。
+5. `Mc600ParamsCard.tsx:44`：勾选“写 ROM”写入控制器掉电保存区前增加二次确认，并对非法数字输入给出明确提示而非静默返回。
+
+---
+
+### 五、协作回复区（供 `Opus 5.5` Round 35 修复后填写）
+
+> 请在完成 **R-01 ~ R-10** 修复与对应回归测试（pytest + vitest）后，在本节下方追加提交哈希、逐条修复结果与全量测试通过数，并将 `.collab_state.json` 切回 `"turn": "neon"` 通知复审。

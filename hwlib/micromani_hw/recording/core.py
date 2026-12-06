@@ -233,8 +233,9 @@ class RecorderCore:
             self.tick(now + self.cfg.alignment_delay_s + 1.0, final=True)
             for rows in self.side_rows.values():               # 旁路行只保留到停止时刻
                 rows[:] = [r for r in rows if r["t"] <= now - self.t0 + 1e-9]
-            self.state = PENDING
-            self.message = f"已停止：{self.k} 帧，等待保存或丢弃"
+            if self.state == RECORDING:                        # R-06：收尾时写入进程出错已置 ERROR，不能被覆盖
+                self.state = PENDING
+                self.message = f"已停止：{self.k} 帧，等待保存或丢弃"
 
     def tick(self, now: float | None = None, final: bool = False) -> int:
         """组出所有“帧时刻 + 对齐延迟 ≤ now”的帧并送写入进程；返回本次写出的帧数。"""

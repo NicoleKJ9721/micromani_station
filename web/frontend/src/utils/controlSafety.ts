@@ -16,11 +16,13 @@ export interface ControlSafetyState {
   emergencyError: string | null
   acknowledging: boolean
   acknowledgeAfterFrame: number | null
+  /** 本次急停意图之后是否见过后端急停锁存（R-01：之后后端解锁，说明已在别处确认，可同步清除本地意图）。 */
+  latchObserved: boolean
 }
 
 export const initialControlSafety = (): ControlSafetyState => ({
   generation: 0, emergencyRequested: false, emergencyPending: false,
-  emergencyError: null, acknowledging: false, acknowledgeAfterFrame: null,
+  emergencyError: null, acknowledging: false, acknowledgeAfterFrame: null, latchObserved: false,
 })
 
 interface SafetySnapshot {

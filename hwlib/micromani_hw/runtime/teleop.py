@@ -186,6 +186,9 @@ class TeleopConfig:
     gripper_closed_mm: float = 0.0                  # 扳机到底
     gripper_deadband_mm: float = 0.05
     gripper_min_interval_s: float = 0.02
+    # R-03：扳机不动时也按此周期重发当前指令（≈3 Hz；GripperLoop 有 0.01 mm 去重，不增加串口流量），
+    # 让录制器的 grip_cmd 始终新鲜，长时夹持（>1 s）时 action 不会回退成实测开口。0 = 关闭保活。
+    gripper_keepalive_s: float = 0.3
     gripper_force_pct: int = 20
     gripper_speed_pct: int = 50
     gripper_pickup_mm: float = 0.5                  # 对位接管容差：扳机开口与夹爪实际开口相差不超过此值才开始跟随
@@ -433,14 +436,21 @@ class TeleopMapper:
         cfg = self.cfg
         trig = min(max(c.trigger, 0.0), 1.0)
         opening = cfg.gripper_open_mm + (cfg.gripper_closed_mm - cfg.gripper_open_mm) * trig
+        if s.gripper_synced and (current is None or math.isnan(current)):
+            # R-10：运行中夹爪离线 / 重初始化 / 断使能：放弃接管，恢复后须重新对位（防止按旧对位猛跳）
+            s.gripper_synced, s.gripper_last = False, None
+            return
         if not s.gripper_synced:
             # 对位接管：扳机开口要先“对上”夹爪实际开口，才开始跟随（实际开口未知时不接管）
             if current is None or math.isnan(current) or abs(opening - current) > cfg.gripper_pickup_mm:
                 return
             s.gripper_synced, s.gripper_last = True, None
         if s.gripper_last is not None:
+            keepalive = cfg.gripper_keepalive_s > 0 and now - s.gripper_t >= cfg.gripper_keepalive_s
             if abs(opening - s.gripper_last) < cfg.gripper_deadband_mm:
-                return
+                if not keepalive:
+                    return
+                opening = s.gripper_last                 # 保活重发上次指令（不引入死区内的小抖动）
             if now - s.gripper_t < cfg.gripper_min_interval_s:
                 return
         s.gripper_last, s.gripper_t = opening, now

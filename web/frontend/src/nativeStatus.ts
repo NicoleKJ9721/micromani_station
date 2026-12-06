@@ -22,7 +22,7 @@ export function safetyStatus(snap: NativeSnapshot | null): Status {
   const src = String(snap.safety.last_estop_source ?? '')
   const state: ConnectionState = s === 5 ? 'error' : s === 0 ? 'pending' : faults.length ? 'warn' : 'ok'
   const detail = s === 5 ? `急停来源：${src || '未知'}；确认现场安全后在顶部“复位确认”`
-    : faults.length ? `告警：${faults.join('、')}` : '无告警（外部急停、软限位、力觉、跟随误差、夹爪温度由 safety_supervisor 监视）'
+    : faults.length ? `告警：${faults.join('、')}` : '无告警（safety_supervisor 监视外部急停、设备心跳 / 离线、跟随误差、夹爪过热、遥操作时的 PICO 数据；软限位由驱动拒单，力值只提醒）'
   return { state, value: SAFETY_CN[s] ?? `状态 ${s}`, detail }
 }
 
@@ -69,8 +69,11 @@ export function cameraStatus(snap: NativeSnapshot | null, cfg: NativeConfig | nu
   const w = num(c.width)
   const h = num(c.height)
   const fps = num(c.fps)
-  return { state: 'ok', value: `${w ?? '?'}×${h ?? '?'} @ ${fps !== null ? fps.toFixed(0) : '?'} fps`,
-    detail: `${String(c.device ?? '')}${c.record ? ' · 录制' : ' · 只预览'}` }
+  // R-10：实测帧率低于配置的 90% 标注意色（USB 带宽 / 曝光过长常见）
+  const target = info?.fps ?? num(c.target_fps)
+  const slow = fps !== null && target !== null && target !== undefined && target > 0 && fps < 0.9 * target
+  return { state: slow ? 'warn' : 'ok', value: `${w ?? '?'}×${h ?? '?'} @ ${fps !== null ? fps.toFixed(0) : '?'} fps`,
+    detail: `${String(c.device ?? '')}${c.record ? ' · 录制' : ' · 只预览'}${slow ? ` · 低于设定 ${target} fps` : ''}` }
 }
 
 export function armStatus(snap: NativeSnapshot | null, cfg: NativeConfig | null, hw: HwSide): Status {

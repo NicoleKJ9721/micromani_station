@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from micromani_hw.config import AXES, ArmConfig, StationConfig
@@ -69,6 +70,12 @@ class ManualCore:
     def _semantic(self, a: ArmConfig, physical: list[float], i: int) -> float:
         return physical[a.axis_map[i]] * a.axis_sign[i]
 
+    @staticmethod
+    def _finite(**vals: float) -> str:
+        """R-02：NaN / Inf 会绕过区间比较（NaN < 0 为假），一律先拒。"""
+        bad = [k for k, v in vals.items() if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v)]
+        return f"{'、'.join(bad)} 不是有限数" if bad else ""
+
     def gate(self, arm: str, state: int) -> str:
         if arm not in self.arms:
             return f"没有臂 {arm}"
@@ -84,6 +91,8 @@ class ManualCore:
             return JogPlan(False, bad)
         if not 0 <= axis < AXES:
             return JogPlan(False, f"语义轴 {axis} 不存在（0..5）")
+        if bad := self._finite(delta=delta, speed=speed):
+            return JogPlan(False, bad)
         a, name, unit = self.arms[arm], SEMANTIC_NAMES[axis], SEMANTIC_UNITS[axis]
         if not a.enabled_axes[axis]:
             return JogPlan(False, f"{arm} 的 {name} 轴未启用（sides.yaml enabled_axes）")
@@ -114,6 +123,8 @@ class ManualCore:
             return JogPlan(False, bad)
         if not 0 <= axis < AXES:
             return JogPlan(False, f"语义轴 {axis} 不存在（0..5）")
+        if bad := self._finite(target=target, speed=speed):
+            return JogPlan(False, bad)
         a, name, unit = self.arms[arm], SEMANTIC_NAMES[axis], SEMANTIC_UNITS[axis]
         if not a.enabled_axes[axis]:
             return JogPlan(False, f"{arm} 的 {name} 轴未启用（sides.yaml enabled_axes）")
@@ -139,22 +150,30 @@ class ManualCore:
             return JogPlan(False, bad)
         if cmd_pos is None or len(cmd_pos) != AXES or state_age_s > self.cfg.arm_state_timeout_s:
             return JogPlan(False, f"{arm} 滑台状态不新鲜（{state_age_s:.1f} s），不移动")
-        if not 0 < speed_scale <= 1:
+        if self._finite(speed_scale=speed_scale) or not 0 < speed_scale <= 1:
             return JogPlan(False, "速度比例须在 (0, 1]")
+        if len(targets) != AXES:
+            return JogPlan(False, f"目标须为 {AXES} 个（None 表示不动）")
         a = self.arms[arm]
         pos, vel, mask, names = [0.0] * AXES, [0.0] * AXES, 0, []
+        accepted: list[tuple[int, float]] = []
         for i, t in enumerate(targets):
             if t is None or not a.enabled_axes[i]:
                 continue
+            if bad := self._finite(**{SEMANTIC_NAMES[i]: t}):
+                return JogPlan(False, bad)
             if not a.soft_min[i] - 1e-9 <= t <= a.soft_max[i] + 1e-9:
                 return JogPlan(False, f"{SEMANTIC_NAMES[i]} 目标 {t:.4f} {SEMANTIC_UNITS[i]} 超出软限位，已拒绝")
             phys = a.axis_map[i]
             pos[phys], vel[phys] = t * a.axis_sign[i], self.cfg.default_speed[i] * speed_scale
             mask |= 1 << phys
             names.append(SEMANTIC_NAMES[i])
-            self._ref[(arm, i)] = (now, t)
+            accepted.append((i, t))
         if not mask:
             return JogPlan(False, "没有可移动的轴")
+        # R-02：全部轴校验通过后才写点动基准；中途拒单不能留下“未执行的目标”
+        for i, t in accepted:
+            self._ref[(arm, i)] = (now, t)
         return JogPlan(True, "移动：" + "、".join(names), pos, mask, vel)
 
     def plan_home(self, arm: str, semantic_mask: int, state: int) -> tuple[bool, str, int]:

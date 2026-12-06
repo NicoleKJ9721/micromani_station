@@ -360,9 +360,11 @@ class DatasetStore:
                 v = float(ratios.get(k, dflt))
             except (TypeError, ValueError):
                 v = dflt
-            return v if v > 0 and math.isfinite(v) else dflt
+            return v if v >= 0 and math.isfinite(v) else dflt      # R-10：某个分集可以设为 0
         tr, va, te = r("train", 0.8), r("val", 0.1), r("test", 0.1)
-        tot = max(tr + va + te, 1e-3)
+        if tr + va + te <= 0:
+            tr, va, te = 0.8, 0.1, 0.1
+        tot = tr + va + te
         n = len(ids)
         ntr = min(n, int(round(n * tr / tot)))
         nva = min(n - ntr, int(round(n * va / tot)))

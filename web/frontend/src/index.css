@@ -6151,3 +6151,10 @@ select {
   justify-content: space-between;
   align-items: center;
 }
+
+/* R-05：超出软限位等无效输入 */
+.ui-input.ui-input-invalid {
+  border-color: var(--color-danger, #d92d20);
+  color: var(--color-danger, #d92d20);
+  background: color-mix(in srgb, var(--color-danger, #d92d20) 6%, transparent);
+}

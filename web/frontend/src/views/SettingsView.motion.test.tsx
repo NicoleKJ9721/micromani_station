@@ -45,6 +45,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }))
   useTelemetryStore.setState({ config: structuredClone(defaultConfig), nativeConfig, native: snapshot(2) })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 afterEach(() => {
@@ -98,6 +99,32 @@ describe('运动 Tab（新平台）', () => {
     expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_left/home', method: 'POST', body: { axes: 0b10001 } })
   })
 
+  it('R-05：越软限位的目标标红禁用；大距离定位 / 机械回零先确认；换侧清空目标与回零勾选', async () => {
+    const confirm = vi.mocked(window.confirm)
+    const manual = await renderMotion()
+    const xRow = () => manual.getByText('X', { selector: 'b' }).closest('tr')!
+    fireEvent.change(within(xRow()).getByLabelText('X 目标'), { target: { value: '6000' } })     // 6 mm > 软限位 5 mm
+    expect(within(xRow()).getByLabelText('X 目标')).toHaveAttribute('aria-invalid', 'true')
+    expect(within(xRow()).getByRole('button', { name: '定位' })).toBeDisabled()
+    fireEvent.change(within(xRow()).getByLabelText('X 目标'), { target: { value: '2000' } })     // 2 mm：合法但超过 1 mm
+    confirm.mockReturnValueOnce(false)
+    await act(async () => { fireEvent.click(within(xRow()).getByRole('button', { name: '定位' })) })
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(posts.filter((p) => p.path.endsWith('/goto'))).toEqual([])
+    fireEvent.change(within(xRow()).getByLabelText('X 目标'), { target: { value: '500' } })      // 0.5 mm：不需确认
+    await act(async () => { fireEvent.click(within(xRow()).getByRole('button', { name: '定位' })) })
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(posts.at(-1)).toEqual({ path: '/api/manual/hw_right/goto', method: 'POST', body: { axis: 0, target: 0.5, speed: 0 } })
+    fireEvent.click(manual.getByLabelText('X 回零'))
+    confirm.mockReturnValueOnce(false)
+    await act(async () => { fireEvent.click(manual.getByRole('button', { name: '选中轴机械回零' })) })
+    expect(posts.some((p) => p.path.endsWith('/home'))).toBe(false)
+    fireEvent.click(manual.getByRole('radio', { name: '操作者右手' }))
+    expect(within(xRow()).getByLabelText('X 目标')).toHaveValue(null)
+    expect(manual.getByLabelText('X 回零')).not.toBeChecked()
+    expect(manual.getByRole('button', { name: '选中轴机械回零' })).toBeDisabled()
+  })
+
   it('工作原点显示语义位置（µm），回原点带速度倍率；后端拒绝时显示原因', async () => {
     const manual = await renderMotion()
     await waitFor(() => expect(manual.getByText(/当前：1\.0 µm/)).toBeInTheDocument())
@@ -126,6 +153,24 @@ describe('运动 Tab（新平台）', () => {
     expect(card.queryByLabelText('X PULSE_EQUIV')).toBeNull()                    // 专家参数只读
     await act(async () => { fireEvent.click(card.getByRole('button', { name: /写入 1 项/ })) })
     expect(posts.find((p) => p.path === '/api/arm/hw_left/params')?.body).toEqual({ writes: [{ axis: 1, param: 'ACC', value: 80 }], save_rom: false })
+  })
+
+  it('R-10：MC600 无效输入提示并禁止写入；写 ROM 先确认', async () => {
+    responses['POST /api/arm/hw_left/probe'] = { success: true, message: '已读取', data: { axes: { X: { HIGH_SPD: 5, ACC: 50 } } } }
+    render(<MemoryRouter initialEntries={['/settings#manual']}><SettingsView /></MemoryRouter>)
+    const card = within((await screen.findByText('MC600 · 硬件左臂')).closest('section')!)
+    await act(async () => { fireEvent.click(card.getByRole('button', { name: '读取参数' })) })
+    fireEvent.change(card.getByLabelText('X ACC'), { target: { value: '0' } })
+    expect(card.getByRole('alert')).toHaveTextContent('X 加速度：必须大于 0')
+    expect(card.getByRole('button', { name: /写入 1 项/ })).toBeDisabled()
+    fireEvent.change(card.getByLabelText('X ACC'), { target: { value: 'abc' } })
+    expect(card.getByRole('alert')).toHaveTextContent('不是有效数字')
+    fireEvent.change(card.getByLabelText('X ACC'), { target: { value: '60' } })
+    fireEvent.click(card.getByRole('checkbox'))
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    await act(async () => { fireEvent.click(card.getByRole('button', { name: /写入 1 项/ })) })
+    expect(window.confirm).toHaveBeenCalled()
+    expect(posts.some((p) => p.path === '/api/arm/hw_left/params')).toBe(false)
   })
 })
 

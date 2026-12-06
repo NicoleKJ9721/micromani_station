@@ -271,6 +271,8 @@ export function UiNumber({
   style,
   className,
   commitOnBlur,
+  invalid,
+  title,
   'aria-label': ariaLabel,
 }: {
   value?: number | null
@@ -283,6 +285,9 @@ export function UiNumber({
   className?: string
   /** 输入完成（失焦或回车）才提交，避免逐键保存触发昂贵的后端重配置；Esc 放弃本次输入。 */
   commitOnBlur?: boolean
+  /** 标红并设 aria-invalid（例如超出软限位）。 */
+  invalid?: boolean
+  title?: string
   'aria-label'?: string
 }) {
   const [draft, setDraft] = useState<string | null>(null)
@@ -300,9 +305,11 @@ export function UiNumber({
   return (
     <input
       type="number"
-      className={['ui-input', className ?? ''].filter(Boolean).join(' ')}
+      className={['ui-input', invalid ? 'ui-input-invalid' : '', className ?? ''].filter(Boolean).join(' ')}
       style={style}
       aria-label={ariaLabel}
+      aria-invalid={invalid || undefined}
+      title={title}
       value={draft ?? (value == null || Number.isNaN(value) ? '' : String(value))}
       min={min}
       max={max}

@@ -22,6 +22,14 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+def safety_params(cfg, teleop: bool) -> dict:
+    """R-09：teleop:=false（台架：不起 pico_bridge）时不要求 PICO 心跳，免得常驻“PICO 无数据”告警。"""
+    p = dict(cfg.safety_params())
+    if not teleop:
+        p["require_xr"] = False
+    return p
+
+
 def _setup(context, *_args, **_kwargs):
     cfg_path = Path(LaunchConfiguration("config").perform(context) or os.environ.get("MICROMANI_CONFIG", "")).expanduser()
     if not cfg_path.is_file():
@@ -43,9 +51,10 @@ def _setup(context, *_args, **_kwargs):
         if arm.pgea is not None:
             actions.append(Node(package="micromani_drivers", executable="pgea_node", name=f"pgea_{hw}",
                                 parameters=[cfg.pgea_params(hw)], additional_env=env, output="screen"))
+    teleop = LaunchConfiguration("teleop").perform(context).lower() in ("1", "true", "yes")
     actions.append(Node(package="micromani_drivers", executable="safety_supervisor", name="safety_supervisor",
-                        parameters=[cfg.safety_params()], additional_env=env, output="screen"))
-    if LaunchConfiguration("teleop").perform(context).lower() in ("1", "true", "yes"):
+                        parameters=[safety_params(cfg, teleop)], additional_env=env, output="screen"))
+    if teleop:
         actions.append(Node(package="micromani_drivers", executable="pico_bridge", name="pico_bridge",
                             parameters=[cfg.nodes.get("pico_bridge", {})], additional_env=env, output="screen"))
         actions.append(Node(package="micromani_drivers", executable="teleop_mapper", name="teleop_mapper",

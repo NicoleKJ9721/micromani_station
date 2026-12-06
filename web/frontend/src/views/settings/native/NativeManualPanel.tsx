@@ -16,6 +16,9 @@ const STEP_DEG = [0.01, 0.05, 0.1, 0.5, 1, 5]
 const SPEED = { fine: 0.25, medium: 1, coarse: 3 } as const
 type SpeedMode = keyof typeof SPEED
 
+/** R-05：超过该距离的绝对定位 / 回工作原点先弹确认（平移 1 mm，转角 5°）。 */
+const LARGE_MOVE = [1000, 1000, 1000, 5, 5, 5]
+
 const ui = (i: number, v: number) => (i < 3 ? `${v.toFixed(1)} µm` : `${v.toFixed(3)}°`)
 const toNative = (i: number, v: number) => (i < 3 ? v / 1000 : v)        // 界面 µm → 原生 mm
 const fromNative = (i: number, v: number) => (i < 3 ? v * 1000 : v)
@@ -62,9 +65,23 @@ export function NativeManualPanel() {
   }
   const jog = (i: number, dir: 1 | -1) => post(`jog-${i}`, `${AXES[i]} 点动`, `/api/manual/${hw}/jog`,
     { axis: i, delta: dir * toNative(i, i < 3 ? stepUm : stepDeg), speed: speedFor(i) })
+  const limits = (i: number): [number, number] | null => (arm ? [fromNative(i, arm.soft_min[i]), fromNative(i, arm.soft_max[i])] : null)
+  const outOfLimit = (i: number) => {
+    const t = targets[i]
+    const lim = limits(i)
+    return t != null && (!Number.isFinite(t) || (lim !== null && (t < lim[0] || t > lim[1])))
+  }
+  // R-05：换侧时清空目标与回零勾选，避免把左臂的目标发到右臂
+  const changeSide = (side: 'left' | 'right') => {
+    setOperatorSide(side)
+    setTargets({})
+    setHomeMask(0)
+  }
   const goto = (i: number) => {
     const t = targets[i]
-    if (t === null || t === undefined) return
+    if (t === null || t === undefined || outOfLimit(i)) return
+    const dist = Math.abs(t - (joints[offset + i] ?? 0))
+    if (dist > LARGE_MOVE[i] && !window.confirm(`${AXES[i]} 将移动 ${ui(i, dist)}（超过 ${ui(i, LARGE_MOVE[i])}），确认执行？`)) return
     void post(`goto-${i}`, `${AXES[i]} 绝对定位`, `/api/manual/${hw}/goto`, { axis: i, target: toNative(i, t), speed: speedFor(i) })
   }
   const origin = origins[hw]
@@ -84,7 +101,7 @@ export function NativeManualPanel() {
     >
       <div className="native-manual">
         <UiSpace size={10} wrap>
-          <UiSegmented value={operatorSide} onChange={setOperatorSide}
+          <UiSegmented value={operatorSide} onChange={changeSide}
             options={[{ label: '操作者左手', value: 'left' }, { label: '操作者右手', value: 'right' }]} />
           <UiText secondary>对应 {hw === 'hw_left' ? '硬件左臂' : '硬件右臂'} · MC600 {arm?.mc600_port ?? ''}</UiText>
           <UiSegmented value={speedMode} onChange={setSpeedMode}
@@ -120,8 +137,9 @@ export function NativeManualPanel() {
                   <td>
                     <UiSpace size={4}>
                       <UiNumber aria-label={`${name} 目标`} value={targets[i] ?? null} step={i < 3 ? 1 : 0.01} style={{ width: 96 }}
+                        invalid={outOfLimit(i)} title={outOfLimit(i) ? '超出软限位' : undefined}
                         onChange={(v) => setTargets({ ...targets, [i]: v })} />
-                      <UiButton disabled={!enabled || !armed || targets[i] == null} loading={busy === `goto-${i}`} onClick={() => goto(i)}>定位</UiButton>
+                      <UiButton disabled={!enabled || !armed || targets[i] == null || outOfLimit(i)} loading={busy === `goto-${i}`} onClick={() => goto(i)}>定位</UiButton>
                     </UiSpace>
                   </td>
                   <td>
@@ -135,7 +153,11 @@ export function NativeManualPanel() {
         </table>
         <UiSpace size={8} wrap>
           <UiButton disabled={!armed || homeMask === 0} loading={busy === 'home'}
-            onClick={() => post('home', '机械回零', `/api/manual/${hw}/home`, { axes: homeMask })}>
+            onClick={() => {
+              const names = AXES.filter((_, i) => homeMask & (1 << i)).join('、')
+              if (window.confirm(`${hw === 'hw_left' ? '硬件左臂' : '硬件右臂'} ${names} 机械回零？会找原点开关，可能走较长距离。`))
+                void post('home', '机械回零', `/api/manual/${hw}/home`, { axes: homeMask })
+            }}>
             选中轴机械回零
           </UiButton>
           <UiText secondary>机械回零会找原点开关，可能走较长距离；日常回位用下面的“回工作原点”。</UiText>
@@ -152,7 +174,11 @@ export function NativeManualPanel() {
             <UiSelect value={originScale} onChange={setOriginScale} style={{ width: 120 }}
               options={[0.1, 0.25, 0.5, 1].map((v) => ({ value: v, label: `速度 ×${v}` }))} />
             <UiButton variant="primary" disabled={!armed || !origin?.current} loading={busy === 'o-goto'}
-              onClick={() => post('o-goto', '回工作原点', `/api/origin/${hw}/goto`, { speed_scale: originScale })}>回工作原点</UiButton>
+              onClick={() => {
+                const far = origin?.current?.some((v, i) => Math.abs(fromNative(i, v) - (joints[offset + i] ?? 0)) > LARGE_MOVE[i])
+                if (far && !window.confirm('当前位置离工作原点超过 1 mm / 5°，确认回工作原点？')) return
+                void post('o-goto', '回工作原点', `/api/origin/${hw}/goto`, { speed_scale: originScale })
+              }}>回工作原点</UiButton>
             <UiButton disabled={!origin?.previous} onClick={async () => { await post('o-restore', '恢复上一个工作原点', `/api/origin/${hw}/restore`); void refreshOrigins() }}>恢复上一个</UiButton>
             <UiButton disabled={!origin?.current} onClick={async () => { await post('o-clear', '清除工作原点', `/api/origin/${hw}/clear`); void refreshOrigins() }}>清除</UiButton>
           </UiSpace>

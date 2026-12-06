@@ -10,6 +10,7 @@ import { SAFETY_CN } from '../../nativeStatus'
 import { useTelemetryStore } from '../../stores/telemetry'
 import { useNativeAction } from '../../views/settings/native/useNativeAction'
 import { UiButton, UiCard, UiInput, UiSpace, UiTag, UiText } from '../ui'
+import { acknowledgeControlSafetyBlockReason } from '../../utils/controlSafety'
 
 type Rec = Record<string, unknown>
 const REC_CN: Record<string, string> = { IDLE: '空闲', RECORDING: '录制中', PENDING: '待保存', ERROR: '错误' }
@@ -35,6 +36,11 @@ function nextStep(state: number, recState: string, writerReady: boolean): (Step 
 export default function NativeRecordPanel() {
   const native = useTelemetryStore((s) => s.native)
   const { busy, last, run, post } = useNativeAction()
+  // R-01：急停 / 复位确认走 store（与顶栏共用门闩），不直接调接口
+  const triggerEmergencyStop = useTelemetryStore((s) => s.triggerEmergencyStop)
+  const acknowledgeSafety = useTelemetryStore((s) => s.acknowledgeSafety)
+  const ackBlocker = useTelemetryStore(acknowledgeControlSafetyBlockReason)
+  const ackBusy = useTelemetryStore((s) => s.controlSafety.acknowledging)
   const r = (fresh(native?.recorder) ? native!.recorder : null) as Rec | null
   const state = native ? safetyState(native) : 0
   const recState = String(r?.state_name ?? '')
@@ -105,7 +111,9 @@ export default function NativeRecordPanel() {
           {step && (
             <span title={step.disabled}>
               <UiButton variant={step.tone === 'primary' ? 'primary' : undefined} danger={step.tone === 'danger'} data-record-action="advance"
-                disabled={Boolean(step.disabled)} loading={busy === step.key} onClick={() => post(step.key, step.label, step.path)}>
+                disabled={Boolean(step.disabled) || (step.key === 'ack' && ackBlocker !== null)} title={step.key === 'ack' ? ackBlocker ?? undefined : undefined}
+                loading={busy === step.key || (step.key === 'ack' && ackBusy)}
+                onClick={() => (step.key === 'ack' ? acknowledgeSafety() : post(step.key, step.label, step.path))}>
                 {step.label}
               </UiButton>
             </span>
@@ -114,7 +122,7 @@ export default function NativeRecordPanel() {
             onClick={() => { if (window.confirm('丢弃刚录的这一条？')) post('discard', '丢弃本条', '/api/recorder/discard') }}>丢弃本条</UiButton>
           <UiButton data-record-action="finish" disabled={state !== 3 || recState === 'PENDING'} loading={busy === 'finish'}
             onClick={() => post('finish', '结束遥操作', '/api/safety/stop_teleop')}>结束遥操作</UiButton>
-          <UiButton danger onClick={() => post('estop', '急停', '/api/safety/estop')}>急停</UiButton>
+          <UiButton danger onClick={triggerEmergencyStop}>急停</UiButton>
         </UiSpace>
         {step?.disabled && <UiText secondary>{step.disabled}</UiText>}
 

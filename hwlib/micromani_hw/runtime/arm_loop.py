@@ -22,7 +22,7 @@ import math
 import threading
 import time
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Sequence
 
 from ..mc600 import protocol as p
@@ -249,19 +249,21 @@ class ArmLoop:
         """写 MC600 轴参数并回读校验。遥操作 / 急停锁存期间拒绝；目标轴运动中拒绝。
         writes：(物理轴, 参数名, 值)。当量 / 信号电平 / 模拟量属“专家”参数（改了会改变单位或限位极性），须 expert=True。
         save_rom=True 且全部校验通过才写 ROM（0xFE），否则断电恢复。"""
-        bad = ""
-        with self._lock:
-            if self._teleop_active:
-                bad = "遥操作 / 录制中不写参数"
-            elif self._gate_closed(self.clock()):
-                bad = "急停锁存或刚急停，不写参数"
+        bad = self._param_block()
         try:
             plan = [(int(a), p.Para[name], float(v)) for a, name, v in writes]
         except KeyError as exc:
             bad = bad or f"未知参数 {exc}"
             plan = []
+        except (TypeError, ValueError) as exc:
+            bad = bad or f"参数值无效：{exc}"
+            plan = []
         for a, para, v in plan:
-            if not 0 <= a < p.NUM_AXES:
+            if not math.isfinite(v):                                     # R-05：NaN / Inf 不下发
+                bad = bad or f"{para.name} 值 {v} 不是有限数"
+            elif para in POSITIVE_PARAS and v <= 0:                      # 速度 / 加速度 / 当量须 > 0
+                bad = bad or f"{para.name} 须大于 0（{v}）"
+            elif not 0 <= a < p.NUM_AXES:
                 bad = bad or f"物理轴 {a} 不存在"
             elif para in EXPERT_PARAS and not expert:
                 bad = bad or f"{para.name} 是专家参数（会改变单位 / 限位极性），需要 expert"
@@ -275,7 +277,20 @@ class ArmLoop:
             fut: Future = Future()
             fut.set_exception(PermissionError(bad) if "遥操作" in bad or "急停" in bad else ValueError(bad))
             return fut
-        return self.call_in_loop(lambda c: self._do_write_params(c, plan, save_rom))
+        def guarded(c: MC600Client) -> dict:
+            bad2 = self._param_block()                                   # R-05：排队期间可能进了遥操作 / 急停
+            if bad2:
+                raise PermissionError(bad2)
+            return self._do_write_params(c, plan, save_rom)
+        return self.call_in_loop(guarded)
+
+    def _param_block(self) -> str:
+        with self._lock:
+            if self._teleop_active:
+                return "遥操作 / 录制中不写参数"
+            if self._gate_closed(self.clock()):
+                return "急停锁存或刚急停，不写参数"
+        return ""
 
     def _do_write_params(self, c: MC600Client, plan, save_rom: bool) -> dict:
         moving = sorted({a for a, _, _ in plan if self._state.axis_running(a)})
@@ -300,6 +315,11 @@ class ArmLoop:
                 continue
             ok_all = ok_all and ok
             results.append({"axis": a, "param": para.name, "value": v, "readback": back, "ok": ok})
+            if ok and para in CACHED_PARAS:                              # R-05：换算缓存跟着控制器参数走
+                field_name = CACHED_PARAS[para]
+                cached = list(getattr(self.cfg, field_name))
+                cached[a] = float(back)
+                self.cfg = replace(self.cfg, **{field_name: tuple(cached)})
         saved = False
         if save_rom and ok_all:
             c.save_params()
@@ -534,3 +554,6 @@ SAFE_PARAS = frozenset({p.Para.MAN_DIST, p.Para.HIGH_SPD, p.Para.LOW_SPD, p.Para
                         p.Para.SOFT_POS_LIMIT})
 EXPERT_PARAS = frozenset({p.Para.PULSE_EQUIV, p.Para.ENCODER_EQUIV, p.Para.SIGNAL_LEVEL, p.Para.ANALOG_EN,
                           p.Para.ANALOG_ZERO})
+POSITIVE_PARAS = frozenset({p.Para.HIGH_SPD, p.Para.LOW_SPD, p.Para.HOME_SPD, p.Para.ACC, p.Para.COMP_SPEED,
+                            p.Para.PULSE_EQUIV, p.Para.ENCODER_EQUIV})
+CACHED_PARAS = {p.Para.ENCODER_EQUIV: "encoder_equiv", p.Para.PULSE_EQUIV: "pulse_equiv", p.Para.ACC: "stop_acc"}

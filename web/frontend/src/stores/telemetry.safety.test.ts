@@ -151,6 +151,41 @@ describe('真实 HTTP 分支的急停保护（全部网络隔离）', () => {
     expect(requests.map((request) => request.path)).toEqual(['/api/safety/ack'])
   })
 
+  it('R-01：后端锁存在别处（其他页面 / 命令行）确认解除后，本页同步释放急停意图', async () => {
+    const socket = await connect()
+    socket.emit(liveFrame({ forceStatus: { safety: { latched: true, canAcknowledge: true } } }))
+    expect(store.getState().controlSafety.emergencyRequested).toBe(true)
+    expect(window.sessionStorage.getItem('appstation.emergencyRequested.v1')).toBe('1')
+    socket.emit(liveFrame())
+    await vi.advanceTimersByTimeAsync(100)
+    expect(store.getState().controlSafety.emergencyRequested).toBe(false)
+    expect(window.sessionStorage.getItem('appstation.emergencyRequested.v1')).toBeNull()
+    expect(requests.map((request) => request.path)).toEqual([])
+  })
+
+  it('R-01：本页急停尚未见到后端锁存时，未锁存帧不会自动释放意图', async () => {
+    const socket = await connect()
+    store.getState().triggerEmergencyStop()
+    await respond(0)
+    socket.emit(liveFrame())
+    await vi.advanceTimersByTimeAsync(100)
+    expect(store.getState().controlSafety.emergencyRequested).toBe(true)
+  })
+
+  it('R-01：原生后端未锁存时确认安全态只做本地核验，不再调后端 ack（避免刷新后死锁）', async () => {
+    window.sessionStorage.setItem('appstation.emergencyRequested.v1', '1')
+    vi.resetModules()
+    store = (await import('./telemetry')).useTelemetryStore
+    store.setState({ frame: liveFrame(), telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
+      controlLease: { required: false, status: 'active', sessionId: null, expiresAt: null, reason: '' },
+      native: { safety: { state: 1, age_s: 0.01 } } })
+    expect(store.getState().controlSafety.emergencyRequested).toBe(true)
+    store.getState().acknowledgeSafety()
+    expect(store.getState().controlSafety.emergencyRequested).toBe(false)
+    expect(window.sessionStorage.getItem('appstation.emergencyRequested.v1')).toBeNull()
+    expect(requests.map((request) => request.path)).toEqual([])
+  })
+
   it('自动运行的迟到启动响应不能覆盖停止', async () => {
     store.getState().setAutoRunning(true)
     store.getState().setAutoRunning(false)

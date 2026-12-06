@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { fresh, nativeBase, safetyState, type HwSide } from '../../../api/nativeWire'
 import { UiButton, UiCard, UiSelect, UiSpace, UiTag, UiText } from '../../../components/ui'
 import { useTelemetryStore } from '../../../stores/telemetry'
+import { acknowledgeControlSafetyBlockReason } from '../../../utils/controlSafety'
 import { forceStatus, gripperStatus, safetyStatus } from '../../../nativeStatus'
 import type { ConnectionState } from '../../../types'
 import { useNativeAction } from './useNativeAction'
@@ -22,6 +23,11 @@ export function NativeSafetyCard() {
   const s = safetyStatus(native)
   const state = native ? safetyState(native) : 0
   const { busy, last, post } = useNativeAction()
+  // R-01：急停 / 复位确认走 store，与顶栏急停按钮共用门闩、超时与“请使用实体急停”告警。
+  const triggerEmergencyStop = useTelemetryStore((st) => st.triggerEmergencyStop)
+  const acknowledgeSafety = useTelemetryStore((st) => st.acknowledgeSafety)
+  const ackBlocker = useTelemetryStore(acknowledgeControlSafetyBlockReason)
+  const safetyCtl = useTelemetryStore((st) => st.controlSafety)
   const faults = native && fresh(native.safety) && Array.isArray(native.safety.active_faults) ? native.safety.active_faults as string[] : []
   const fw = cfg?.force_warn ?? []
   const fe = cfg?.following_error_limit
@@ -31,8 +37,9 @@ export function NativeSafetyCard() {
         <UiText secondary>{s.detail}</UiText>
         {faults.length > 0 && <ul className="native-fault-list">{faults.map((f) => <li key={f}>{f}</li>)}</ul>}
         <UiSpace size={6} wrap>
-          <UiButton danger loading={busy === 'estop'} onClick={() => post('estop', '急停', '/api/safety/estop')}>急停</UiButton>
-          <UiButton disabled={state !== 5} loading={busy === 'ack'} onClick={() => post('ack', '复位确认', '/api/safety/ack')}>复位确认</UiButton>
+          <UiButton danger loading={safetyCtl.emergencyPending} onClick={triggerEmergencyStop}>急停</UiButton>
+          <UiButton disabled={!(state === 5 || safetyCtl.emergencyRequested) || ackBlocker !== null} loading={safetyCtl.acknowledging}
+            title={ackBlocker ?? undefined} onClick={acknowledgeSafety}>复位确认</UiButton>
           <UiButton variant="primary" disabled={state !== 1} loading={busy === 'arm'} onClick={() => post('arm', '使能（两臂）', '/api/safety/arm')}>使能（两臂）</UiButton>
           <UiButton disabled={state !== 2} loading={busy === 'disarm'} onClick={() => post('disarm', '退出使能', '/api/safety/disarm')}>退出使能</UiButton>
         </UiSpace>

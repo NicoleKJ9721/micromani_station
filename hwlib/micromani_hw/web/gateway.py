@@ -218,10 +218,12 @@ class EventLog:
     def __init__(self, maxlen: int = 100) -> None:
         self._q: deque[dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+        self._seq = 0                                # R-08：自增序号，前端按它去重（不依赖浏览器时钟）
 
     def add(self, level: str, text: str, t: float | None = None) -> None:
         with self._lock:
-            self._q.append({"t": time.time() if t is None else t, "level": level, "text": text})
+            self._seq += 1
+            self._q.append({"seq": self._seq, "t": time.time() if t is None else t, "level": level, "text": text})
 
     def items(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -326,6 +328,16 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
     manual_lock = threading.Lock()
     settings_lock = threading.Lock()
     replay_box: dict[str, Replay | None] = {"r": None}
+    replay_lock = threading.Lock()                   # R-04：查“是否已有回放”与登记新回放须原子
+
+    def halt_manual(hw: str | None = None) -> None:
+        """R-02/R-04：急停 / 退出使能 / 停止滑台时，作废点动基准并叫停回放（不再下发后续步骤）。"""
+        if manual is not None:
+            manual.forget(hw)
+        r = replay_box["r"]
+        if r is not None and r.state in ("running", "paused") and (hw is None or hw in {s.get("hw") for s in r.memory["steps"]}):
+            r.stop_req.set()
+            r.resume.set()
 
     # ------------------------------------------------------------ 手动动作（路由与回放共用，B-30/31）
     def _fb(hw: str):
@@ -349,6 +361,7 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
             pos, age, state = _fb(hw)
             plan = manual.plan_move_all(hw, list(targets), speed_scale, state, pos, age, time.monotonic())
             if not plan.ok:
+                manual.forget(hw)                   # R-02：被拒后下次点动以实际位置为基准
                 return False, plan.message, plan
             ok, msg = backend.call_move(hw, plan.position, plan.axis_mask, plan.velocity, MOVE_TIMEOUT_S)
             if not ok:
@@ -394,6 +407,8 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
     def safety_action(name: str) -> dict[str, Any]:
         if name not in SAFETY_ACTIONS:
             raise HTTPException(404, f"未知操作 {name}")
+        if name in ("estop", "disarm"):
+            halt_manual()
         return run(f"/safety/{name}", name, "")
 
     @app.post("/api/gripper/{hw}/move")
@@ -537,6 +552,8 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
             return False, "已停止"
         quiet = 0
         while time.monotonic() - t0 < limit:
+            if _fb(hw)[2] != ARMED:                 # R-04：中途退出使能 / 急停：arm_run 归零不能当作到位
+                return False, "已离开“已上电（ARMED）”状态"
             arm_run, grip = backend.motion_status(hw)
             busy = (grip is None or grip == GRIP_MOVING) if kind == "gripper" else (arm_run is None or arm_run)
             if kind != "gripper" and arm_run is None:
@@ -550,6 +567,8 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
 
     def _run_step(step: dict[str, Any]) -> tuple[bool, str, str]:
         hw, op = step["hw"], step["op"]
+        if _fb(hw)[2] != ARMED:                     # R-04：每步（含夹爪）下发前都要求 ARMED
+            return False, "已离开“已上电（ARMED）”状态", "gripper" if op == "gripper" else "arm"
         if op == "goto":
             ok, msg, _ = op_goto(hw, int(step["axis"]), float(step["target"]), float(step.get("speed", 0.0)))
             return ok, msg, "arm"
@@ -632,25 +651,28 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
     def memory_action(mid: int, action: str) -> dict[str, Any]:
         st = _memory()
         if action == "replay":
-            if _replay_active() is not None:
-                return {"success": False, "message": "已有回放在进行"}
-            if st.recording is not None:
-                return {"success": False, "message": "正在记录动作，先结束记录"}
-            try:
-                item = st.get(mid)
-            except KeyError:
-                raise HTTPException(404, f"没有动作记忆 {mid}") from None
-            bad = sorted({s.get("hw") for s in item["steps"]} - set(hw_sides))
-            if bad:
-                return {"success": False, "message": f"记忆里的臂 {bad} 当前未启用"}
-            _p, _a, state = _fb(item["steps"][0]["hw"])
-            if state != ARMED:
-                return {"success": False, "message": "只在“已上电（ARMED）”状态回放"}
-            rep = Replay(item)
-            replay_box["r"] = rep
-            threading.Thread(target=_replay_thread, args=(rep,), name="replay", daemon=True).start()
-            events.add("info", f"开始回放“{item['name']}”（{len(item['steps'])} 步）")
-            return {"success": True, "message": "开始回放", "replay": rep.describe()}
+            with replay_lock:                          # R-04：双击不会拉起两个回放线程
+                if _replay_active() is not None:
+                    return {"success": False, "message": "已有回放在进行"}
+                if st.recording is not None:
+                    return {"success": False, "message": "正在记录动作，先结束记录"}
+                try:
+                    item = st.get(mid)
+                except KeyError:
+                    raise HTTPException(404, f"没有动作记忆 {mid}") from None
+                if not item.get("steps"):
+                    return {"success": False, "message": "这条记忆没有步骤"}
+                bad = sorted({s.get("hw") for s in item["steps"]} - set(hw_sides))
+                if bad:
+                    return {"success": False, "message": f"记忆里的臂 {bad} 当前未启用"}
+                _p, _a, state = _fb(item["steps"][0]["hw"])
+                if state != ARMED:
+                    return {"success": False, "message": "只在“已上电（ARMED）”状态回放"}
+                rep = Replay(item)
+                replay_box["r"] = rep
+                threading.Thread(target=_replay_thread, args=(rep,), name="replay", daemon=True).start()
+                events.add("info", f"开始回放“{item['name']}”（{len(item['steps'])} 步）")
+                return {"success": True, "message": "开始回放", "replay": rep.describe()}
         rep = _replay_active()
         if action in ("pause", "resume", "stop"):
             if rep is None or rep.memory["id"] != mid:
@@ -939,6 +961,8 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
     def arm_action(hw: str, name: str) -> dict[str, Any]:
         if hw not in hw_sides or name not in ARM_ACTIONS:
             raise HTTPException(404, f"未知操作 {hw}/{name}")
+        if name == "stop":
+            halt_manual(hw)
         return run(f"/{hw}/arm/{name}", name, f"{HW_LABEL.get(hw, hw)} ")
 
     @app.post("/api/force/{hw}/{name}")

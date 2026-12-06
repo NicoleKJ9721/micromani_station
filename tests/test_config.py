@@ -32,6 +32,12 @@ def test_repo_config_loads_and_crosses_sides():
     assert tp["left_soft_max"][5] == 7.5 and len(tp["left_frame"]) == 9
 
 
+def test_rotated_frame_is_accepted(raw):
+    """R-09：绕 z 转 90° 是合法旋转（det = +1）。"""
+    raw["nodes"]["teleop_mapper"]["left_frame"] = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    parse(raw)
+
+
 def test_single_arm_without_gripper(raw):
     raw["arms"].pop("hw_right")
     raw["arms"]["hw_left"].pop("pgea")
@@ -53,6 +59,12 @@ def test_single_arm_without_gripper(raw):
     (lambda r: r["arms"].pop("hw_right"), "arms 里没有"),
     (lambda r: r["arms"]["hw_left"]["mc600"].pop("port"), "缺少 port"),
     (lambda r: r["arms"].__setitem__("hw_middle", {}), "只能包含"),
+    # R-09：真机标定的手性护栏与串口查重
+    (lambda r: r["nodes"]["teleop_mapper"].__setitem__("left_frame", [-1.0, 0, 0, 0, 1, 0, 0, 0, 1]), "行列式"),
+    (lambda r: r["nodes"]["teleop_mapper"].__setitem__("right_frame", [2.0, 0, 0, 0, 1, 0, 0, 0, 1]), "正交"),
+    (lambda r: r["nodes"]["teleop_mapper"].__setitem__("right_frame", [1.0, 0, 0, 0, 1, 0, 0, 0]), "9 个"),
+    (lambda r: r["arms"]["hw_right"]["pgea"].__setitem__("port", "/dev/micromani/mc600_hw_left"), "重复"),
+    (lambda r: r["arms"]["hw_left"]["hkvl"].__setitem__("port", "/dev/micromani/pgea_hw_left"), "重复"),
 ])
 def test_validation_errors(raw, mutate, msg):
     bad = copy.deepcopy(raw)

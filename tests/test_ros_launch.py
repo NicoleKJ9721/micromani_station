@@ -377,3 +377,16 @@ def test_station_launch_brings_up_everything(tmp_path):
         print(out[-4000:])
     assert "Traceback" not in out, out[-4000:]
     assert not Path("/dev/shm/micromani_cam_global").exists(), "camera_node 退出时没有删除帧环文件"
+
+
+def test_launch_teleop_false_disables_require_xr():
+    """R-09：teleop:=false 时 safety_supervisor 不要求 PICO 心跳（台架模式不常驻“PICO 无数据”）。"""
+    import importlib.util
+    from micromani_hw.config import load
+    path = ROOT / "ros2_ws" / "src" / "micromani_drivers" / "launch" / "station.launch.py"
+    spec = importlib.util.spec_from_file_location("station_launch", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cfg = load(ROOT / "config" / "sides.yaml")
+    assert mod.safety_params(cfg, True).get("require_xr", True) is True
+    assert mod.safety_params(cfg, False)["require_xr"] is False

@@ -10,7 +10,7 @@ import pytest
 from micromani_hw.config import load
 from micromani_hw.recording import contract as C
 from micromani_hw.recording.aligner import TimedBuffer
-from micromani_hw.recording.core import IDLE, PENDING, RECORDING, RecorderConfig, RecorderCore
+from micromani_hw.recording.core import ERROR, IDLE, PENDING, RECORDING, RecorderConfig, RecorderCore
 from micromani_hw.recording.protocol import read_msg, write_msg
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,3 +204,20 @@ def test_images_are_picked_from_rings(tmp_path):
     assert refs[0]["seq"] == 2 and refs[10]["seq"] == 12                 # t_k = 0.56 + k/30 → 最近帧 i = k + 2（偏差 0.007 s）
     assert core.exceptions.get("camera:global", 0) > 0                  # 1.33 s 之后相机没新帧 → 回退计数
     ring.unlink()
+
+
+def test_writer_error_on_final_tick_is_not_overwritten_by_pending():
+    """R-06：停止录制收尾时写入进程出错（ERROR），状态不能被无条件改回 PENDING 而吞掉异常。"""
+    core, w = make()
+    assert core.set_dataset("/tmp/r06", "a", "")[0]
+    feed(core, -0.2, 0.0)
+    core.on_recording_state(True, 0.0)
+    feed(core, 0.0, 0.5)
+    core.tick(0.5)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("写盘失败")
+    w.frame = boom
+    feed(core, 0.5, 1.0)
+    core.on_recording_state(False, 1.0)
+    assert core.state == ERROR and "写盘失败" in core.message

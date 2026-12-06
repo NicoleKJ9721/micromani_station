@@ -28,8 +28,13 @@ beforeEach(() => {
       : { success: true, message: 'ok' }
     return new Response(JSON.stringify(body), { status: 200 })
   }))
+  const base = useTelemetryStore.getState().frame
   useTelemetryStore.setState({
     config: structuredClone(defaultConfig), nativeConfig,
+    // R-01：复位确认走 store，与顶栏一致要求新鲜遥测（帧锁存 + live 链路）
+    frame: { ...base, halOk: true, wsOk: true, forceStatus: { ...base.forceStatus!, safety: { latched: true, reason: 'force', canAcknowledge: true } } },
+    telemetryLink: { state: 'live', lastFrameReceivedAt: Date.now() },
+    controlLease: { required: false, status: 'active', sessionId: null, expiresAt: null, reason: '' },
     native: {
       safety: { state: 5, active_faults: ['hw_left Fz 超限'], last_estop_source: 'force', age_s: 0.01 },
       force: { hw_left: { values: [1500, -200, 3000, 10, 0, -5], age_s: 0.01 } },
@@ -61,8 +66,15 @@ describe('安全与力觉 Tab（新平台）', () => {
     expect(card.getByRole('button', { name: '使能（两臂）' })).toBeDisabled()
     expect(card.getByText(/Fx\/Fy\/Fz 2\.00 \/ 2\.00 \/ 3\.00 N/)).toBeInTheDocument()
     expect(card.getByText(/100 \/ 100 \/ 100 µm/)).toBeInTheDocument()
+    // R-01：急停 / 复位确认走 store 动作（与顶栏共用门闩），不直接 POST
+    const acknowledgeSafety = vi.fn()
+    const triggerEmergencyStop = vi.fn()
+    act(() => { useTelemetryStore.setState({ acknowledgeSafety, triggerEmergencyStop }) })
     await act(async () => { fireEvent.click(card.getByRole('button', { name: '复位确认' })) })
-    expect(posts).toEqual(['/api/safety/ack'])
+    await act(async () => { fireEvent.click(card.getByRole('button', { name: '急停' })) })
+    expect(acknowledgeSafety).toHaveBeenCalledTimes(1)
+    expect(triggerEmergencyStop).toHaveBeenCalledTimes(1)
+    expect(posts).toEqual([])
   })
 
   it('HKVL 实时值 mN→N、去皮与统计', async () => {

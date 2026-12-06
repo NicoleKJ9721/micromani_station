@@ -105,6 +105,8 @@ def test_dataset_store_review_flow(tmp_path):
     assert [e["id"] for e in st.list()[0]["episodes"]] == ["episode_000001"]
     sp = st.split("ds1", {"ratios": {"train": 1, "val": 0, "test": 0}})
     assert sp["splits"]["train"] == ["episode_000001"] and (d / "meta" / "splits.json").exists()
+    sp = st.split("ds1", {"ratios": {"train": 0, "val": 0, "test": 1}})          # R-10：比例 0 合法
+    assert sp["splits"]["test"] == ["episode_000001"] and sp["splits"]["train"] == []
     st.update_dataset("ds1", {"name": "改名"})
     assert st.list()[0]["name"] == "改名"
     with pytest.raises(FileNotFoundError):

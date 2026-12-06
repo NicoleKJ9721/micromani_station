@@ -335,3 +335,34 @@ def test_jump_while_unclutched_is_harmless():
     rig.step()
     rig.ctrl[0].grip = 1.0
     assert rig.step().sides[0].blocker == "已取参考"
+
+
+def test_gripper_keepalive_resends_while_holding():
+    """R-03：扳机不动时按 gripper_keepalive_s 重发当前指令，录制器的 grip_cmd 不会过期回退成实测开口。"""
+    rig = Rig(make(gripper_min_interval_s=0.0, gripper_keepalive_s=0.3))
+    assert rig.step().sides[0].gripper_synced                               # 全开处接管
+    rig.ctrl[0].trigger = 0.85                                              # 1.5 mm
+    sent = [(rig.t, out.grippers["hw_right"].opening_mm) for out in (rig.step() for _ in range(int(2.0 / DT)))
+            if "hw_right" in out.grippers]
+    rig.grip["hw_right"] = 2.1                                              # 被零件顶住：实测 2.1 mm
+    sent += [(rig.t, out.grippers["hw_right"].opening_mm) for out in (rig.step() for _ in range(int(2.0 / DT)))
+             if "hw_right" in out.grippers]
+    assert all(v == pytest.approx(1.5) for _, v in sent)                   # 一直是 1.5 mm（施压），不跟随实测
+    gaps = [b[0] - a[0] for a, b in zip(sent, sent[1:])]
+    assert gaps and max(gaps) <= 0.3 + DT + 1e-9                           # 间隔不超过保活周期（远小于 1 s）
+    rig2 = Rig(make(gripper_min_interval_s=0.0, gripper_keepalive_s=0.0))  # 0 = 关闭保活
+    rig2.step()
+    assert all("hw_right" not in rig2.step().grippers for _ in range(100))
+
+
+def test_gripper_offline_at_runtime_drops_sync():
+    """R-10：已对位接管后夹爪短时离线（current=None），清除对位；恢复后须重新对位，不按旧扳机猛跳。"""
+    rig = Rig(make(gripper_min_interval_s=0.0))
+    assert rig.step().sides[0].gripper_synced
+    rig.grip["hw_right"] = None
+    out = rig.step()
+    assert not out.sides[0].gripper_synced and "hw_right" not in out.grippers
+    rig.grip["hw_right"] = 2.0                                              # 重初始化后停在 2 mm，扳机仍松开（10 mm）
+    assert "hw_right" not in rig.step(5).grippers
+    rig.ctrl[0].trigger = 0.8                                               # 扳机对上 2 mm 才重新接管
+    assert rig.step().grippers["hw_right"].opening_mm == pytest.approx(2.0)

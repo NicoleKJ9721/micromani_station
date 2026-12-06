@@ -71,8 +71,12 @@ class Writer:
             info = json.loads(info_path.read_text(encoding="utf-8"))
             have = {k: (v.get("dtype"), list(v.get("shape", [])), v.get("names")) for k, v in info["features"].items() if k in feats}
             want = {k: (v["dtype"], list(v["shape"]), v["names"]) for k, v in feats.items()}
-            if have != want or set(feats) - set(info["features"]):
-                raise RuntimeError("已有数据集的特征定义与当前录制契约不一致，不能续写（换一个数据集名称）")
+            # R-06：多出的特征、以及原数据集有而本次缺的观测 / 动作特征（例如少接一路相机）都不能续写；
+            # LeRobot 自带的 timestamp / frame_index / index 等不算录制契约。
+            missing = {k for k in info["features"] if k.startswith(("observation.", "action")) and k not in feats}
+            if have != want or set(feats) - set(info["features"]) or missing:
+                extra = f"（原数据集有、本次缺：{'、'.join(sorted(missing))}）" if missing else ""
+                raise RuntimeError(f"已有数据集的特征定义与当前录制契约不一致，不能续写（换一个数据集名称）{extra}")
             if int(info.get("fps", 0)) != int(h["fps"]):
                 raise RuntimeError(f"已有数据集 fps={info.get('fps')} 与当前 {h['fps']} 不一致")
             self._resume()
@@ -94,6 +98,10 @@ class Writer:
         return self.root / "meta" / "appstation_info.json"
 
     def _write_app_info(self, new: dict) -> None:
+        with episodes.locked(self.root):            # R-06：与 save()、网关改名同一把锁，原子落盘
+            self._write_app_info_locked(new)
+
+    def _write_app_info_locked(self, new: dict) -> None:
         p = self._app_info_path()
         old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
         out = dict(new)
@@ -107,8 +115,7 @@ class Writer:
             for k in ("recording", "hardware"):
                 if k in old:
                     out[k] = old[k]
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        episodes.write_json_atomic(p, out)
 
     # ---------------------------------------------------------------- 写帧
     def _ring(self, path: str) -> RingReader:
@@ -173,7 +180,7 @@ class Writer:
                 "episodeIndex": idx, "frames": frames, "durationS": q.get("durationS"), "task": q.get("task"),
                 "recommendation": qa.get("recommendation"), "quality": q.get("quality"), "savedAt": now_ms()})
             info["updatedAt"] = now_ms()
-            p.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+            episodes.write_json_atomic(p, info)
         self.ds.finalize()                         # 每条落盘完整，再续写
         self._resume()
         self.frames_in_episode = 0
@@ -201,6 +208,9 @@ class Writer:
                 self.ds.clear_episode_buffer()
             self.ds.finalize()
             self.ds = None
+        for r in self.rings.values():              # R-06：显式关掉共享内存映射
+            r.close()
+        self.rings.clear()
         return {}
 
 

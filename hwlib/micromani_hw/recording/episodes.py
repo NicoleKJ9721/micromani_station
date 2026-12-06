@@ -47,6 +47,20 @@ def _read(p: Path) -> list[dict[str, Any]]:
     return out
 
 
+def write_json_atomic(p: str | Path, data: Any) -> None:
+    """临时文件 + os.replace：读者任何时刻都只看到完整的旧文件或新文件（R-06：appstation_info.json）。"""
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _write(p: Path, items: list[dict[str, Any]]) -> None:
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".episodes.", suffix=".tmp")
     with os.fdopen(fd, "w", encoding="utf-8") as f:

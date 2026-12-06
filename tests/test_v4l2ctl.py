@@ -22,6 +22,8 @@ Camera Controls
 				3: Aperture Priority Mode
          exposure_time_absolute 0x009a0902 (int)    : min=1 max=5000 step=1 default=157 value=157 flags=inactive
      exposure_dynamic_framerate 0x009a0903 (bool)   : default=0 value=1
+              focus_absolute 0x009a090a (int)    : min=0 max=250 step=5 default=0 value=0 flags=read-only, inactive
+                 pan_speed 0x009a0920 (int)    : min=-1 max=1 step=1 default=0 value=0 flags=read-only
 """
 
 
@@ -32,6 +34,10 @@ def test_parse_controls_new_and_menus():
     assert cs["power_line_frequency"].menu == {0: "Disabled", 1: "50 Hz", 2: "60 Hz"}
     assert cs["auto_exposure"].menu == {1: "Manual Mode", 3: "Aperture Priority Mode"}
     assert cs["exposure_time_absolute"].inactive and not cs["gain"].inactive
+    # R-07：多标志“read-only, inactive”整段解析，不在 “-” / “,” 处截断
+    assert cs["focus_absolute"].read_only and cs["focus_absolute"].inactive
+    assert cs["pan_speed"].read_only and not cs["pan_speed"].inactive
+    assert not cs["exposure_time_absolute"].read_only
 
 
 def test_switches_go_first():
@@ -71,6 +77,9 @@ def test_camera_controls_apply_save_reset(tmp_path):
     run.fail = set()
     errors, desc = ctl.reset("global")
     assert not errors and desc["saved"] == {} and "brightness=0" in [c[-1] for c in run.calls]
+    reset_sets = [c[-1].split("=")[0] for c in run.calls[-12:] if "-c" in c]
+    for skipped in ("focus_absolute", "pan_speed", "exposure_time_absolute", "white_balance_temperature"):
+        assert skipped not in reset_sets                                     # 只读 / inactive 不写
     for key in ("wrist_left", "microscope"):
         try:
             ctl.describe(key)
