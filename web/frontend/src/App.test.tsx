@@ -74,8 +74,9 @@ describe('AppStation M0 frontend', () => {
     await renderApp()
     expect(screen.getByText('AppStation')).toBeInTheDocument()
     expect(screen.getByText('全局硬件状态')).toBeInTheDocument()
-    expect(screen.getByText('左机械臂')).toBeInTheDocument()
-    expect(screen.getByText('右机械臂')).toBeInTheDocument()
+    // U-01：左栏硬件左臂，同时标出对应的操作者手（operator_to_hw）
+    expect(screen.getByText('硬件左臂 · 操作者右手')).toBeInTheDocument()
+    expect(screen.getByText('硬件右臂 · 操作者左手')).toBeInTheDocument()
     expect(screen.getAllByText('WS 30Hz').length).toBeGreaterThan(0)
     expect(screen.getAllByText('ROS 2').length).toBeGreaterThan(0)            // B-35：HAL → ROS 2
   })
@@ -103,10 +104,13 @@ describe('AppStation M0 frontend', () => {
     const rightWristPanel = armPanels.find((panel) => panel.textContent?.includes('Right Wrist Camera'))
     expect(leftWristPanel).toBeTruthy()
     expect(rightWristPanel).toBeTruthy()
-    expect(leftWristPanel!).toHaveTextContent('\u5de6\u673a\u68b0\u81c2')
-    expect(leftWristPanel!).not.toHaveTextContent('\u53f3\u673a\u68b0\u81c2')
-    expect(rightWristPanel!).toHaveTextContent('\u53f3\u673a\u68b0\u81c2')
-    expect(rightWristPanel!).not.toHaveTextContent('\u5de6\u673a\u68b0\u81c2')
+    expect(leftWristPanel!).toHaveTextContent('硬件左臂')
+    expect(leftWristPanel!).not.toHaveTextContent('硬件右臂')
+    expect(rightWristPanel!).toHaveTextContent('硬件右臂')
+    expect(rightWristPanel!).not.toHaveTextContent('硬件左臂')
+    // U-04：点左腕相机预览跳到“左腕相机”设置，不再反置
+    fireEvent.click(leftWristPanel!.querySelector<HTMLElement>('.arm-camera-block .camera-preview')!)
+    expect(window.location.hash).toBe('#camera-left')
   })
 
   it('coalesces backend telemetry before committing UI frame and chart history updates', async () => {
@@ -358,7 +362,7 @@ describe('AppStation M0 frontend', () => {
     await renderApp()
 
     // 硬件左臂 = 操作者右手：右手柄未追踪 → 注意
-    const leftPanel = screen.getByText('左机械臂').closest('section')
+    const leftPanel = screen.getByText('硬件左臂 · 操作者右手').closest('section')
     const teleopChip = leftPanel?.querySelector<HTMLElement>('.device-chip-row button:last-child')
     expect(teleopChip).toHaveClass('device-chip-warn')
     expect(teleopChip).toHaveTextContent('未追踪')
@@ -408,10 +412,15 @@ describe('AppStation M0 frontend', () => {
       expect(screen.getByText('数据集质检 Dataset')).toBeInTheDocument()
     })
     expect(screen.getByText('同步视频检查')).toBeInTheDocument()
-    expect(screen.getByText('左机械臂轨迹')).toBeInTheDocument()
-    expect(screen.getByText('右机械臂轨迹')).toBeInTheDocument()
-    expect(screen.getByText('左力传感器实时曲线')).toBeInTheDocument()
-    expect(screen.getByText('右力传感器实时曲线')).toBeInTheDocument()
+    // U-01：数据集页与总览 / 录制页同一排法，标题写明硬件臂与操作者手
+    expect(screen.getByText('硬件左臂 · 操作者右手 轨迹')).toBeInTheDocument()
+    expect(screen.getByText('硬件右臂 · 操作者左手 轨迹')).toBeInTheDocument()
+    expect(screen.getByText('硬件左臂 · 操作者右手 力觉曲线')).toBeInTheDocument()
+    expect(screen.getByText('硬件右臂 · 操作者左手 力觉曲线')).toBeInTheDocument()
+    // U-06：质检区不再是写死的绿勾
+    expect(screen.queryByText('三路相机与状态帧同步')).not.toBeInTheDocument()
+    expect(document.querySelector('[aria-label="质检结果"]')).toBeTruthy()
+    expect(document.querySelector('[aria-label="质检结果"]')!.textContent).toMatch(/质检结论|没有质检结论/)
   })
 
   it('opens focused hardware settings from dashboard module buttons', async () => {

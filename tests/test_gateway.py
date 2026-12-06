@@ -323,6 +323,11 @@ def test_settings_routes(tmp_path, monkeypatch):
     assert client.post("/api/settings/snapshots/zz/load").json()["success"] is False
     assert client.delete("/api/settings/snapshots/a").json()["success"]
     assert client.get("/api/settings").json()["snapshots"] == []
+    # U-02：在线参数（跟随误差上限，ROS 热更新）改完后 /api/config 也要跟着变，前端重新拉取即生效
+    r = client.post("/api/settings", json={"changes": {
+        "nodes.safety_supervisor.following_error_limit": [0.2, 0.2, 0.2, 2.0, 2.0, 2.0]}}).json()
+    assert r["success"], r
+    assert client.get("/api/config").json()["following_error_limit"] == [0.2, 0.2, 0.2, 2.0, 2.0, 2.0]
 
 
 def test_settings_absent_without_store(rig):

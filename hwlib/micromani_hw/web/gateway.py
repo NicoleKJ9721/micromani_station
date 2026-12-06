@@ -877,11 +877,13 @@ def create_app(backend: Backend, station: dict[str, Any], events: EventLog,
             except Exception as exc:  # noqa: BLE001
                 events.add("error", f"{what}：写 overrides.yaml 失败：{exc}")
                 return {"success": False, "message": f"写 overrides.yaml 失败：{exc}", "results": results}
+            # U-02：/api/config 下发的派生值（力警告阈值、跟随误差上限、手动限值……）每次保存都按新参数重算，
+            # 前端保存后重新拉取即可生效；原先只在“本地生效”的参数改动时重算，跟随误差上限等在线参数改了界面不跟
+            cfg = st.config()
+            if plan.local and manual is not None:
+                manual.cfg = manual_config(cfg)
+            station.update(web_config(cfg, bool(station.get("recording_available")), manual))
             if plan.local:
-                cfg = st.config()
-                if manual is not None:
-                    manual.cfg = manual_config(cfg)
-                station.update(web_config(cfg, bool(station.get("recording_available")), manual))
                 for k in plan.local:
                     results[k]["applied"] = "live"
             restart_only = sorted({n for k in plan.values for n in BY_KEY[k].restart if not BY_KEY[k].live})

@@ -4,8 +4,9 @@
  * 放在对应的 Tab；能热更新的参数立即生效，其余保存后提示需重启的节点。另有参数快照卡片（保存 / 加载 / 删除）。
  */
 import { useCallback, useEffect, useState } from 'react'
-import { nativeBase, nativePost } from '../../../api/nativeWire'
+import { fetchNativeConfig, nativeBase, nativePost } from '../../../api/nativeWire'
 import { UiButton, UiCard, UiInput, UiSpace, UiTag, UiText } from '../../../components/ui'
+import { useTelemetryStore } from '../../../stores/telemetry'
 import { useNativeAction } from './useNativeAction'
 
 interface SettingItem {
@@ -37,6 +38,13 @@ function loadSettings(force = false): Promise<SettingsDoc> {
 }
 function refreshSettings() {
   void loadSettings(true).then(() => listeners.forEach((fn) => fn()), () => listeners.forEach((fn) => fn()))
+  // U-02：力警告阈值、跟随误差上限、手动限值等由 /api/config 下发给各页面，改完要同步刷新，不用 F5
+  void fetchNativeConfig().then((cfg) => {
+    // 形状不对（网关异常 / 版本不符）就保留旧配置，避免页面读到半个配置
+    if (cfg && typeof cfg === 'object' && cfg.arms && cfg.operator_to_hw && Array.isArray(cfg.force_warn)) {
+      useTelemetryStore.setState({ nativeConfig: cfg })
+    }
+  }, () => {})
 }
 function useSettings() {
   const [doc, setDoc] = useState<SettingsDoc | null>(null)
@@ -109,9 +117,20 @@ export function NativeParamsCard({ group, title }: { group: string; title?: stri
                 <td>{it.label}{it.overridden && <small className="native-overridden">（出厂 {fmt(it.base)}）</small>}</td>
                 <td><small>{it.labels.length ? it.labels.map((l, i) => `${l} ${fmt((it.value as unknown[] | null)?.[i])}`).join(' · ') : fmt(it.value)}</small></td>
                 <td>
-                  <input className={`native-param-input wide ${invalid.includes(it.key) ? 'invalid' : ''}`} aria-label={it.label}
-                    placeholder={it.choices.length ? it.choices.join(' / ') : fmt(it.value)}
-                    value={edits[it.key] ?? ''} onChange={(e) => setEdits({ ...edits, [it.key]: e.target.value })} />
+                  {it.kind === 'bool' || (it.kind === 'choice' && it.choices.length > 0) ? (
+                    // U-05：开关 / 枚举用下拉选择，不再手填文本；空 = 不改
+                    <select className="native-param-input wide" aria-label={it.label} value={edits[it.key] ?? ''}
+                      onChange={(e) => setEdits({ ...edits, [it.key]: e.target.value })}>
+                      <option value="">（不改）</option>
+                      {(it.kind === 'bool' ? [['true', '是'], ['false', '否']] : it.choices.map((c) => [c, c])).map(([v, l]) => (
+                        <option key={v} value={v}>{l}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input className={`native-param-input wide ${invalid.includes(it.key) ? 'invalid' : ''}`} aria-label={it.label}
+                      placeholder={fmt(it.value)}
+                      value={edits[it.key] ?? ''} onChange={(e) => setEdits({ ...edits, [it.key]: e.target.value })} />
+                  )}
                 </td>
                 <td><small>{it.unit}</small></td>
                 <td><small>{it.live ? '立即' : it.restart.length ? `重启 ${it.restart.join('、')}` : '重启'}</small></td>
@@ -124,7 +143,10 @@ export function NativeParamsCard({ group, title }: { group: string; title?: stri
             {pending.length ? `保存 ${pending.length} 项` : '保存'}
           </UiButton>
           <UiButton disabled={pending.length === 0} onClick={() => setEdits({})}>放弃修改</UiButton>
-          <UiButton disabled={overridden.length === 0} loading={busy === 'reset'} onClick={() => void reset(overridden)}>本组恢复出厂值</UiButton>
+          <UiButton disabled={overridden.length === 0} loading={busy === 'reset'} onClick={() => {
+            const names = overridden.map((k) => items.find((it) => it.key === k)?.label ?? k).join('、')
+            if (window.confirm(`把 ${overridden.length} 项恢复为出厂值？\n${names}`)) void reset(overridden)
+          }}>本组恢复出厂值</UiButton>
           {invalid.length > 0 && <UiText secondary>格式不对：{invalid.map((k) => items.find((it) => it.key === k)?.label).join('、')}（向量用逗号分隔）</UiText>}
         </UiSpace>
         {last && <div className={`native-result ${last.success ? 'ok' : 'fail'}`} role="status">{last.success ? '✓' : '✗'} {last.message}</div>}

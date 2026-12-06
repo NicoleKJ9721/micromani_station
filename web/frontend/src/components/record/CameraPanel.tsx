@@ -4,7 +4,7 @@
  * 先看：CameraSlotProps → CameraSlot → CameraPanel。
  * 全局阅读顺序与关联文件：docs/CODE_READING_GUIDE.md；逐文件目录：docs/SOURCE_INDEX.md。
  */
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Maximize2, Microscope } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLiveCameraSnapshot } from '../../hooks/useLiveCameraSnapshot'
@@ -43,7 +43,15 @@ function CameraSlot({ kind, camera, resolution }: CameraSlotProps) {
   const slot = useRef<HTMLDivElement>(null)
   const spec = cameraSpecs[kind]
   const fps = camera?.fps ?? 0
-  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(kind, camera?.health)
+  // U-04：显微全屏时拉 1920 宽，平时 960；其余三路是小窗，用 480
+  const [fullscreen, setFullscreen] = useState(false)
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement !== null && document.fullscreenElement === slot.current)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
+  const width = kind === 'microscope' ? (fullscreen ? 1920 : 960) : 480
+  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(kind, camera?.health, width)
 
   return (
     <div ref={slot} className={`record-camera-slot record-camera-${kind}`}>

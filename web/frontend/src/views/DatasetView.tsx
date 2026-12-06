@@ -39,6 +39,7 @@ import {
 } from '../api'
 import { camerasEqual, useFrameField } from '../stores/frameSelectors'
 import { useTelemetryStore } from '../stores/telemetry'
+import { armLabel, HW_COLUMNS, operatorForHw } from '../operatorSides'
 import type { EpisodeRecord } from '../types'
 
 type CameraKey = 'global' | 'wrist_left' | 'wrist_right' | 'microscope'
@@ -73,6 +74,7 @@ interface ReviewEpisode {
   durationS: number
   createdAt: string
   warnings: string[]
+  qualityAssessment?: DatasetEpisodeApi['qualityAssessment']
   samples: EpisodeSample[]
   lateFrames?: number
   maxForceLeft?: number
@@ -185,6 +187,7 @@ function episodeFromApi(episode: DatasetEpisodeApi): ReviewEpisode {
     durationS: episode.durationS,
     createdAt: formatCreatedAt(episode.createdAt),
     warnings: episode.warnings,
+    qualityAssessment: episode.qualityAssessment,
     samples: episode.samples,
     lateFrames: episode.lateFrames,
     maxForceLeft: episode.maxForceLeft,
@@ -193,6 +196,25 @@ function episodeFromApi(episode: DatasetEpisodeApi): ReviewEpisode {
     cameraResolutions: episode.cameraResolutions,
     participation: episode.participation,
   }
+}
+
+const RECOMMENDATION_CN = { accept: '建议保留', review: '建议复核', rerecord: '建议重录' } as const
+type CheckLevel = 'ok' | 'warn' | 'error' | 'muted'
+const levelOf = (sev: string | undefined): CheckLevel => (sev === 'accept' ? 'ok' : sev === 'rerecord' ? 'error' : 'warn')
+
+/** U-06：质检区条目——结论 + 全部原因，再补上原因里没有的告警。 */
+function qualityChecks(ep: Pick<ReviewEpisode, 'qualityAssessment' | 'warnings'>): Array<{ level: CheckLevel; text: string }> {
+  const qa = ep.qualityAssessment
+  const out: Array<{ level: CheckLevel; text: string }> = []
+  const rec = qa?.recommendation
+  if (rec && rec in RECOMMENDATION_CN) out.push({ level: levelOf(rec), text: `质检结论：${RECOMMENDATION_CN[rec]}` })
+  else out.push({ level: 'muted', text: '没有质检结论（旧数据或未评估）' })
+  const reasons = Array.isArray(qa?.reasons) ? qa.reasons : []
+  for (const r of reasons) if (r && typeof r.message === 'string') out.push({ level: levelOf(r.severity), text: r.message })
+  const seen = new Set(out.map((o) => o.text))
+  for (const w of ep.warnings ?? []) if (!seen.has(w)) out.push({ level: 'warn', text: w })
+  if (out.length === 1 && rec === 'accept') out.push({ level: 'ok', text: '未发现告警' })
+  return out
 }
 
 /** 将后端或录制数据转换为复核页可用的数据模型。 */
@@ -481,6 +503,7 @@ function applyEpisodeOverrides(datasetId: string, episode: ReviewEpisode, nameOv
  * 返回数据集复核页面组件。
  */
 export function DatasetView() {
+  const nativeConfig = useTelemetryStore((state) => state.nativeConfig)
   const recordSession = useTelemetryStore((state) => state.recordSession)
   // 复核页只读相机健康，不订整帧，避免 15Hz 关节刷新拖垮长页面。
   const liveCameras = useFrameField((frame) => frame.cameras, camerasEqual)
@@ -796,7 +819,8 @@ const chooseDataset = (datasetId: string) => {
                 disabled={mutationPending}
                 icon={<Trash2 size={14} />}
                 onClick={() => {
-                  if (window.confirm('删除该数据集？')) deleteDataset(selectedDataset.id)
+                  // U-06：删除会直接删掉磁盘上的数据集目录，确认框写明名称与条数
+                  if (window.confirm(`删除数据集“${selectedDataset.name}”（${selectedDataset.episodes.length} 条片段）？\n会删除磁盘上的整个数据集目录，无法恢复。`)) deleteDataset(selectedDataset.id)
                 }}
               >
                 删除
@@ -897,10 +921,15 @@ const chooseDataset = (datasetId: string) => {
                     ))}
                   </div>
                   <section className="dataset-quality-grid">
-                    <TrajectoryPanel title="左机械臂轨迹" side="left" episode={selectedEpisode} frameIndex={frameIndex} />
-                    <TrajectoryPanel title="右机械臂轨迹" side="right" episode={selectedEpisode} frameIndex={frameIndex} />
-                    <ForcePanel title="左力传感器实时曲线" side="left" episode={selectedEpisode} frameIndex={frameIndex} />
-                    <ForcePanel title="右力传感器实时曲线" side="right" episode={selectedEpisode} frameIndex={frameIndex} />
+                    {/* U-01：与总览 / 录制页一致，左栏硬件左臂；数据集侧序是操作者侧，按 operator_to_hw 换算 */}
+                    {HW_COLUMNS.map((hw) => (
+                      <TrajectoryPanel key={`traj-${hw}`} title={`${armLabel(nativeConfig, hw)} 轨迹`} side={operatorForHw(nativeConfig, hw)}
+                        episode={selectedEpisode} frameIndex={frameIndex} />
+                    ))}
+                    {HW_COLUMNS.map((hw) => (
+                      <ForcePanel key={`force-${hw}`} title={`${armLabel(nativeConfig, hw)} 力觉曲线`} side={operatorForHw(nativeConfig, hw)}
+                        episode={selectedEpisode} frameIndex={frameIndex} />
+                    ))}
                   </section>
                 </div>
                 {previewError && <div className="ui-alert ui-alert-warning" role="alert">
@@ -942,17 +971,12 @@ const chooseDataset = (datasetId: string) => {
               <section className="panel-surface dataset-replay dataset-replay-unavailable" aria-label="示教数据真机回放测试">
                 <UiText secondary>真机回放：新平台后端暂不支持按 episode 回放；手动动作的记录与回放见“设置 → 运动控制 → 动作记忆”。</UiText>
               </section>
-              <section className="panel-surface checklist-grid">
-                {[
-                  selectedEpisode.warnings.length === 0 ? '视频文件完整' : selectedEpisode.warnings[0],
-                  'state/action shape 对齐',
-                  '三路相机与状态帧同步',
-                  '双臂轨迹可按帧回放',
-                  '力传感器曲线可定位异常接触',
-                ].map((item, index) => (
-                  <div className={`check-item ${index === 0 && selectedEpisode.warnings.length > 0 ? 'check-item-warn' : ''}`} key={item}>
-                    {index === 0 && selectedEpisode.warnings.length > 0 ? <XCircle size={17} /> : <CheckCircle2 size={17} />}
-                    <span>{item}</span>
+              {/* U-06：显示真实的质检结论与全部原因 / 告警，不再是写死的绿勾 */}
+              <section className="panel-surface checklist-grid" aria-label="质检结果">
+                {qualityChecks(selectedEpisode).map((item, index) => (
+                  <div className={`check-item${item.level === 'ok' ? '' : ` check-item-${item.level}`}`} key={`${index}-${item.text}`}>
+                    {item.level === 'ok' ? <CheckCircle2 size={17} /> : <XCircle size={17} />}
+                    <span>{item.text}</span>
                   </div>
                 ))}
               </section>

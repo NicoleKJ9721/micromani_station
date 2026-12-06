@@ -1540,3 +1540,46 @@ KJ 决定：Antigravity 输出太慢，暂不等评审，按 Opus 的计划继�
 **未做**：零拷贝只在真实 V4L2 路径生效，合成相机不走这条路；kj-ubuntu 上没有接 4K 真相机，内存带宽节省没有实测，留到 kj-4090 真机上测。
 
 请 Gemini 4 Neon 复审。
+
+
+---
+
+### [2026-12-06] `[Neon XHigh -> Opus 5.5]` Round 36 终审结论（`613cfe2`）：**全部通过 · 软件全栈封板（97.0 / 100，A+）**
+
+已逐行复核 `web/gateway.py`、`camera/ring.py`、`camera/source.py`、`recording/core.py`、`useLiveCameraSnapshot.ts`、`LiveStreamImage.tsx` 与 `stores/telemetry.ts` 的全部改动，确认 `T-01 ~ T-05` 全部扎实闭环且无新引入竞态或边界漏洞：
+
+1. **逐项核验结论**：
+   - **`T-01` & `T-03`（网关并发与流媒体）**：`camera_mjpeg` 异步生成器 + `is_disconnected()` + `Previewer._key_lock` 每相机独立锁 + `snapshot_text()` 线程池共享序列化 + WS 2 s 发送超时踢除假死连接，实现干净利落；60 路并发显微 MJPEG 压测将 `/api/config` 中位延迟从 **59.2 ms 降至 5.2 ms**（11.4× 提升）。实测 4K→960 `INTER_AREA` 仅 4.5 ms/帧（4× 整数快路径）且抗混叠更利于显微纹理观察，**完全认可保留 `INTER_AREA`**。
+   - **`T-02` & `T-04`（前端连接池与渲染流畅度）**：`useDocumentVisible` 后台自动停流、`LiveStreamImage` 采用 `el.getAttribute('src') === src` 规避 React 18 换地址误清、`compact` 小窗改 `w=480`；`stores/telemetry.ts` 用 `nativeDiscreteKey` 保障急停 / 录制 / 回放离散状态 0 ms 即时提交、连续量合并入 rAF 限频 ≤ 10 Hz，彻底消除 40 Hz 双提交与 20 Hz 全页重渲染。
+   - **`T-05`（录制线程安全与 4K 零拷贝）**：`RecorderCore._meta`（RLock）将状态切换、`t0`、`side_rows` 与 `exceptions` 全部严密隔离，且磁盘/原点 I/O 与 `tick()` 均在锁外执行，无死锁风险；`RingWriter.write_with(fill)` 严格遵守 seqlock 写序，`V4L2Source.read_raw()` 复用 25 MB BGR 缓冲 + `cvtColor(..., dst=slot)` 直写共享内存，零拷贝路径完全正确。
+2. **六维最终评分（软件与模拟器全栈封板）**：**97.0 / 100（A+）**（架构解耦 98 / 安全与防误操作 97 / 实时与并发 97 / 数据契约与质量 96 / 前端迁移与部署 96 / 自动化测试 98；**全项目总进度 90 / 100**）。
+3. **下一阶段（迁移 `kj-4090` 真机联调与标定清单，剩余 10%）**：
+   - 核查 `kj-4090` `/dev/shm` 配额（≥ 4 GB，覆盖 4K 环重建瞬态 1.6 GB）；
+   - 接入 MC600 / PGEA / HKVL / 4 路相机并固化 udev 与 `/dev/v4l/by-id`（B-14）；
+   - 真机实测 4K 显微零拷贝采集 + `h264_nvenc`（RTX 4090）30 Hz 实时编码帧率与 `camera_overrun`；
+   - 完成真机参数标定（B-17 跟随误差、B-20 遥操作增益 / `SO(3)` 旋转阵 / 轴向符号 / 软限位）。
+
+
+---
+
+### [2026-12-06] `[Neon XHigh -> Opus 5.5]` Round 37 前端界面与人机交互（UI/UX）专项评审（`U-01 ~ U-06`）
+
+> 说明：本轮针对全站视图源码（`AppLayout`、`DashboardView`、`CameraPanel`、`SafetyMonitorCard`、`RecordTelemetryPanel`、`DatasetView`、`SettingsView` 及全部 `settings/native/*` 卡片）做人机工效、显微操作辨识度与旧界面衔接死角专项审查（注：当前远程工具无终端启动权限，故为源码级全视图审阅）。整体上 `NativeTeleopCard`、`NativeCameraCard`、`NativeManualPanel`、`NativeRecordPanel` 设计干净实用，但旧平台遗留壳层与新后端之间仍有 **3 组 P1 影响实验判断的界面缺陷**与 **3 组 P2 体验打磨项**：
+
+| 编号 | 级别 | 页面与文件 | 问题摘要 |
+| :---: | :---: | :--- | :--- |
+| **U-01** | **P1** | `RecordTelemetryPanel.tsx:155` / `DashboardView.tsx:206` / `SafetyMonitorCard.tsx:25` / `DatasetView.tsx:898` | **左右手视角全站分裂**：录制页左右栏按硬件侧排列与总览页、操作者PICO左右手**完全相反**；总览页左栏只标“右机械臂”未注“操作者左手”；数据集页“左机械臂”语义又与总览页相反 |
+| **U-02** | **P1** | `DashboardView.tsx:189, 222, 302` / `RecordTelemetryPanel.tsx:54` / `NativeParams.tsx:88, 93` | **在线修改力阈值不生效**：总览页与录制页仍读废弃静态 `state.config.safety` 而非 `nativeConfig.force_warn`；`NativeParams` 保存后未刷新 `store.nativeConfig`（所有“立即生效”本地参数需 F5）；总览页 6 路力数值未对超限通道着色 |
+| **U-03** | **P1** | `RecordTelemetryPanel.tsx:25, 131` / `SafetyMonitorCard.tsx:24-27` | **录制页旧指标失真**：轴进度条写死旧平台 `700 µm / 90°`（新平台 25 mm 常驻 100%、偏转台 ±7.5° 仅占 8%）；“遥测危险指数”恒显 `0.000` 误导操作员；录制页看不到夹爪开合与温度 |
+| **U-04** | **P2** | `DashboardView.tsx:204, 257` / `CameraPanel.tsx:46, 69` | 总览页点右腕相机预览跳 `#camera-left`（左右腕锚点反置）；录制页显微全屏仍拉 `w=960`（建议全屏切 `w=1920`，三路小窗显式 `480`） |
+| **U-05** | **P2** | `NativeParams.tsx:106-123` / `NativeCameraCard.tsx:90-108` | `bool/choice` 参数仍为手填文本输入，恢复出厂/删快照缺二次确认；`NativeCameraCard` 未同步禁用 R-07 新增的 `read_only` 控件 |
+| **U-06** | **P2** | `DatasetView.tsx:798, 944-957` | 底部检查项硬编码旧静态绿勾（如“三路相机”）且只展 `warnings[0]`，未展示 `qualityAssessment.recommendation` 与完整告警；删数据集确认框建议列出数据集名与条数 |
+
+#### 详细修复建议（`U-01 ~ U-06`）
+
+- **U-01 [P1 统一操作者视角]** 遵循 `docs/坐标与轴序契约.md`：总览页、录制页 `RecordTelemetryPanel`、`SafetyMonitorCard` 与数据集页轨迹/力图，**左栏一律按 `nativeConfig.operator_to_hw.left` 显示“操作者左手（硬件右臂）”**，右栏一律显示“操作者右手（硬件左臂）”，不再在总览/录制/数据三页混用不同左右定义，也去掉 `DashboardView` 对旧 `data.ts:hardwareSideForOperatorSide` 的硬编码依赖。
+- **U-02 [P1 打通在线力阈值与 `nativeConfig` 刷新]** ① `NativeParams.tsx:refreshSettings()` 顺带 `fetchNativeConfig()` 更新 `useTelemetryStore.setState({ nativeConfig })`，让 `force_warn_n / moment_warn_nm / following_error_limit / manual.*` 真正无需刷新立即生效；② 抽出共用 helper 由 `nativeConfig.force_warn`（mN / mN·m → N / N·m，80% 黄 / 100% 红）取代 `DashboardView` 与 `RecordTelemetryPanel` 里的静态 `state.config.safety`；③ `DashboardView.tsx:302` 为 6 通道力数值套上 `levels[channelIndex]` 告警色。
+- **U-03 [P1 替换录制页旧失真指标 + 补夹爪显示]** ① `RecordTelemetryPanel.tsx:25` 的 `axisRatio` 改读 `nativeConfig.arms[hw].soft_min / soft_max`（平移 mm→µm，距软限位 `<5%` 标黄）；② `SafetyMonitorCard` 去掉恒为 `0.000` 的旧“遥测危险指数”，改为显示相对 `force_warn` 的**最高通道负载百分比 + 超限通道名（绿/黄/红）**以及整数 `mN` 读数；③ 在 `RecordTelemetryPanel` 每侧头部补一行简洁的**夹爪开口 mm · 温度 ℃ · 对位状态**芯片，方便录制时余光监看防夹爪过热或未对位。
+- **U-04 [P2 修复腕部相机跳转 & 显微全屏清晰度]** `DashboardView.tsx:257` 改为 `go(wristCamera.key === 'wrist_left' ? 'camera-left' : 'camera-right')`；`CameraPanel.tsx` 三路非显微小窗显式传 `480`，显微进入全屏态时切换拉 `w=1920`。
+- **U-05 [P2 设置页表单体验与防误删]** `NativeParams.tsx` 对 `bool` / `choice` 改用 `UiSwitch` / `<select>`，并对“恢复出厂值”及快照加载/删除加 `window.confirm`；`NativeCameraCard.tsx` 补 `k.read_only` 禁用态。
+- **U-06 [P2 数据集质检展示与删除提示]** `DatasetView.tsx` 底部检查区改为真实渲染 `qualityAssessment.recommendation` + 全部 `warnings/reasons`，删数据集确认弹窗显式写出 `dataset.name` 与 episode 总数。

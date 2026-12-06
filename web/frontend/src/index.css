@@ -6158,3 +6158,17 @@ select {
   color: var(--color-danger, #d92d20);
   background: color-mix(in srgb, var(--color-danger, #d92d20) 6%, transparent);
 }
+
+/* U-02：总览页 6 通道力读数按阈值着色 */
+.force-readout-compact span.force-readout-warn em { color: var(--color-warning-text); font-weight: 600; }
+.force-readout-compact span.force-readout-error em { color: var(--color-danger-text); font-weight: 700; }
+/* U-03：录制页轴位置条贴近软限位；力觉负载 */
+.record-axis-meter.record-axis-meter-near i { background: var(--color-warning); }
+.record-axis-meter.record-axis-meter-near b { color: var(--color-warning-text); }
+.record-safety-values > span.record-safety-load { flex-direction: column; align-items: flex-start; gap: 2px; }
+.record-safety-load small { color: var(--color-text-secondary, #6b7280); font-size: 12px; }
+.record-safety-load-warn b { color: var(--color-warning-text); }
+.record-safety-load-error b { color: var(--color-danger-text); }
+/* U-06：数据集质检条目 */
+.check-item-error { border-color: var(--color-danger-border); background: var(--color-danger-light); color: var(--color-danger-text); }
+.check-item-muted { color: var(--color-text-secondary, #6b7280); }

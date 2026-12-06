@@ -9,10 +9,11 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CameraPreview } from '../components/CameraPreview'
 import { AxisGroupChart, ForceChart } from '../components/Charts'
-import { forceChannelLevel, forceChannelLimits, forceFeedbackLive, forceSampleReady, formatForceReadout, isForceVoltage, reportedForceDanger } from '../forceDisplay'
+import { forceChannelLevel, forceFeedbackLive, forceSampleReady, formatForceReadout, isForceVoltage, nativeForceLimits, reportedForceDanger } from '../forceDisplay'
 import { MetricPill } from '../components/MetricPill'
 import { UiSpace, UiTag, UiText } from '../components/ui'
-import { forceChannels, forceSensorModelLabel, hardwareSideForOperatorSide } from '../data'
+import { forceChannels, forceSensorModelLabel } from '../data'
+import { armLabel, frameSideForOperator, HW_COLUMNS, hwForOperator, operatorForHw, wristCameraForHw } from '../operatorSides'
 import { numberArrayEqual, useFrameField } from '../stores/frameSelectors'
 import { useTelemetryStore } from '../stores/telemetry'
 import { armStatus, cameraStatus, driversStatus, followingStatus, forceStatus as nativeForceStatus, gripperStatus, handStatus, picoStatus, safetyStatus } from '../nativeStatus'
@@ -201,13 +202,13 @@ function ArmHardwarePanel({
   const forceRight = useFrameField((frame) => frame.forceRight, numberArrayEqual)
   const jointPositions = useFrameField((frame) => frame.jointPositions, numberArrayEqual)
   const gripperPositions = useFrameField((frame) => frame.gripperPositions, numberArrayEqual)
-  const wristCamera = useTelemetryStore((state) =>
-    state.frame.cameras.find((camera) => camera.key === (side === 'left' ? 'wrist_right' : 'wrist_left')),
-  )
-  const hardwareSide = hardwareSideForOperatorSide(side)
+  // U-01：栏位按操作者手，对应的硬件臂读 operator_to_hw
+  const hw: HwSide = hwForOperator(nativeConfig, side)
+  const hardwareSide = frameSideForOperator(nativeConfig, side)
   const isHardwareLeft = hardwareSide === 'left'
-  const hw: HwSide = isHardwareLeft ? 'hw_left' : 'hw_right'
-  const label = isHardwareLeft ? '左机械臂' : '右机械臂'
+  const wristKey = wristCameraForHw(hw)
+  const wristCamera = useTelemetryStore((state) => state.frame.cameras.find((camera) => camera.key === wristKey))
+  const label = armLabel(nativeConfig, hw)
   const axisOffset = isHardwareLeft ? 0 : 6
   const forceValues = isHardwareLeft ? forceLeft : forceRight
   const arm = armStatus(native, nativeConfig, hw)
@@ -219,7 +220,7 @@ function ArmHardwarePanel({
   const motionState: ConnectionState = arm.state
   const forceReady = live && forceSampleReady(forceStatus, hardwareSide)
   const forceNorm = forceMagnitude(forceValues)
-  const levels = forceValues.map((value, axis) => forceChannelLevel(value, forceChannelLimits(safety, axis)))
+  const levels = forceValues.map((value, axis) => forceChannelLevel(value, nativeForceLimits(nativeConfig, safety, axis)))
   const safetyState: ConnectionState = requested || forceStatus?.safety?.latched ? 'error'
     : !forceReady || voltage ? 'pending'
     : levels.includes('error') || (dangerIndex !== null && dangerIndex >= 1) ? 'error'
@@ -254,7 +255,7 @@ function ArmHardwarePanel({
 
       <div className="arm-hardware-layout">
         <div className="arm-camera-block">
-          {wristCamera && <CameraPreview camera={wristCamera} compact onClick={() => go(side === 'left' ? 'camera-left' : 'camera-right')} />}
+          {wristCamera && <CameraPreview camera={wristCamera} compact onClick={() => go(wristKey === 'wrist_left' ? 'camera-left' : 'camera-right')} />}
         </div>
         <div className="arm-axis-monitor">
           <div className="axis-readout-compact">
@@ -300,7 +301,7 @@ function ArmHardwarePanel({
                 {group.channels.map((channel, groupIndex) => {
                   const channelIndex = group.start + groupIndex
                   return (
-                    <span key={channel}>
+                    <span key={channel} className={forceReady && !voltage ? `force-readout-${levels[channelIndex]}` : undefined}>
                       <b>{channel}</b>
                       <em>{forceReady ? formatForceReadout(forceValues[channelIndex], channelIndex, voltage) : '—'}</em>
                     </span>
@@ -318,13 +319,13 @@ function ArmHardwarePanel({
 /** 渲染当前界面单元，并连接所需数据。 */
 export function DashboardView() {
   const history = useTelemetryStore((state) => state.history)
+  const nativeConfig = useTelemetryStore((state) => state.nativeConfig)
 
   return (
     <div className="view-stack hardware-dashboard-page">
       <GlobalHardwarePanel />
       <section className="arm-hardware-grid">
-        <ArmHardwarePanel side="right" history={history} />
-        <ArmHardwarePanel side="left" history={history} />
+        {HW_COLUMNS.map((hw) => <ArmHardwarePanel key={hw} side={operatorForHw(nativeConfig, hw)} history={history} />)}
       </section>
     </div>
   )

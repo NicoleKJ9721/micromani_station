@@ -27,6 +27,16 @@ export function forceChannelLimits(safety: AppConfig['safety'], axis: number) {
   return { warn: safety.momentWarnNm, stop: safety.momentStopNm }
 }
 
+/**
+ * U-02：力 / 力矩告警阈值以网关 nativeConfig.force_warn（mN、mN·m，可在设置页在线修改）为准：
+ * 达到阈值 80% 显示注意（黄），达到阈值显示超限（红）。没有原生配置时退回旧的静态默认值。
+ */
+export function nativeForceLimits(cfg: { force_warn?: number[] } | null | undefined, fallback: AppConfig['safety'], axis: number) {
+  const w = cfg?.force_warn?.[axis]
+  if (typeof w === 'number' && Number.isFinite(w) && w > 0) return { warn: 0.8 * w / 1000, stop: w / 1000 }
+  return forceChannelLimits(fallback, axis)
+}
+
 export function forceChannelLevel(value: number, limits: ReturnType<typeof forceChannelLimits>) {
   if (!(limits.stop > limits.warn && limits.warn > 0) || !Number.isFinite(value)) return 'pending'
   if (Math.abs(value) >= limits.stop) return 'error'

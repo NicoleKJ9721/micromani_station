@@ -11,6 +11,10 @@ const settingsDoc = {
   items: [
     { key: 'recording.fps', group: 'recording', label: '录制帧率', kind: 'int', length: 0, lo: 1, hi: 60, unit: 'Hz', labels: [], choices: [],
       live: false, restart: ['recorder'], help: '', value: 30, base: 30, overridden: false },
+    { key: 'nodes.recorder.video_codec', group: 'recording', label: '视频编码', kind: 'choice', length: 0, lo: null, hi: null, unit: '',
+      labels: [], choices: ['h264', 'h264_nvenc'], live: false, restart: ['recorder'], help: '', value: 'h264', base: 'h264', overridden: false },
+    { key: 'nodes.recorder.record_force', group: 'recording', label: '录制六维力', kind: 'bool', length: 0, lo: null, hi: null, unit: '',
+      labels: [], choices: [], live: false, restart: ['recorder'], help: '', value: true, base: true, overridden: false },
     { key: 'nodes.safety_supervisor.following_error_limit', group: 'safety', label: '跟随误差限值', kind: 'floats', length: 3, lo: 0, hi: 5,
       unit: 'mm', labels: ['X', 'Y', 'Z'], choices: [], live: true, restart: [], help: '', value: [0.1, 0.1, 0.1], base: [0.2, 0.2, 0.2], overridden: true },
   ],
@@ -75,6 +79,19 @@ describe('系统 Tab（新平台）', () => {
     expect(await screen.findByText(/需重启生效：recorder/)).toBeInTheDocument()
   })
 
+  it('U-05：枚举 / 开关参数用下拉选择，发出的是正确类型', async () => {
+    render(<MemoryRouter initialEntries={['/settings#storage']}><SettingsView /></MemoryRouter>)
+    const codec = await screen.findByLabelText('视频编码')
+    expect(codec.tagName).toBe('SELECT')
+    fireEvent.change(codec, { target: { value: 'h264_nvenc' } })
+    const rec = screen.getByLabelText('录制六维力')
+    expect(rec.tagName).toBe('SELECT')
+    fireEvent.change(rec, { target: { value: 'false' } })
+    fireEvent.click(screen.getByText('保存 2 项'))
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', path: '/api/settings',
+      body: { changes: { 'nodes.recorder.video_codec': 'h264_nvenc', 'nodes.recorder.record_force': false } } }))
+  })
+
   it('参数快照：保存、加载、删除走原生接口', async () => {
     render(<MemoryRouter initialEntries={['/settings#snapshots']}><SettingsView /></MemoryRouter>)
     await screen.findByText('插装-细调')
@@ -98,6 +115,10 @@ describe('系统 Tab（新平台）', () => {
     expect(card.getByText(/格式不对：跟随误差限值/)).toBeInTheDocument()
     fireEvent.change(input, { target: { value: '0.1，0.2 0.3' } })
     fireEvent.click(card.getByText('保存 1 项'))
+    // U-05：恢复出厂值先确认；取消则不发请求
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    fireEvent.click(card.getByText('本组恢复出厂值'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('跟随误差限值'))
     fireEvent.click(card.getByText('本组恢复出厂值'))
     await waitFor(() => expect(calls).toEqual([
       { method: 'POST', path: '/api/settings', body: { changes: { 'nodes.safety_supervisor.following_error_limit': [0.1, 0.2, 0.3] } } },

@@ -546,6 +546,8 @@ export interface DatasetEpisodeApi {
   durationS: number
   createdAt: number
   warnings: string[]
+  /** 录制保存时的质检结论（新平台网关提供；旧数据可能没有） */
+  qualityAssessment?: Partial<RecordQualityAssessment>
   samples: DatasetEpisodeSampleApi[]
   lateFrames?: number
   cameraDrops?: Partial<Record<DatasetCameraKeyApi, number>>

@@ -21,6 +21,7 @@ const controls = {
       menu: [{ value: 1, label: 'Manual Mode' }, { value: 3, label: 'Aperture Priority Mode' }] },
     { name: 'exposure_time_absolute', type: 'int', min: 1, max: 5000, step: 1, default: 157, value: 157, inactive: true, menu: [] },
     { name: 'gain', type: 'int', min: 0, max: 100, step: 1, default: 0, value: 12, inactive: false, menu: [] },
+    { name: 'pan_speed', type: 'int', min: -1, max: 1, step: 1, default: 0, value: 0, inactive: false, read_only: true, menu: [] },
   ],
 }
 let calls: Array<{ path: string; body: unknown }>
@@ -77,6 +78,7 @@ describe('视觉 Tab（新平台）', () => {
     const micro = await card('显微相机 · microscope')
     fireEvent.click(micro.getByText('读取相机控件'))
     expect(await micro.findByLabelText('exposure_time_absolute')).toBeDisabled()
+    expect(micro.getByLabelText('pan_speed')).toBeDisabled()                 // U-05：只读控件（R-07 新增 read_only）
     expect(micro.getByText('（已保存）')).toBeInTheDocument()
     fireEvent.change(micro.getByLabelText('gain'), { target: { value: '30' } })
     fireEvent.click(micro.getByText('下发 1 项'))

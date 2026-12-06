@@ -9,7 +9,10 @@ import { AxisGroupChart, ForceChart } from '../Charts'
 import { useTelemetryStore } from '../../stores/telemetry'
 import { numberArrayEqual, useFrameField } from '../../stores/frameSelectors'
 import { forceChannels } from '../../data'
-import { forceChannelLevel, forceChannelLimits, forceFeedbackLive, forceSampleReady, isForceVoltage } from '../../forceDisplay'
+import { forceChannelLevel, forceFeedbackLive, forceSampleReady, isForceVoltage, nativeForceLimits } from '../../forceDisplay'
+import type { HwSide, NativeConfig } from '../../api/nativeWire'
+import { gripperStatus } from '../../nativeStatus'
+import { armLabel, HW_COLUMNS, operatorForHw } from '../../operatorSides'
 import type { TelemetrySample } from '../../types'
 import { UiCard, UiTag } from '../ui'
 
@@ -20,15 +23,30 @@ function formatAxisValue(value: number, index: number) {
   const display = index < 3 ? Math.round(value) : value.toFixed(1)
   return `${value >= 0 ? '+' : ''}${display} ${unit}`
 }
-/** 计算对应的业务值或展示值。 */
-function axisRatio(value: number, index: number) {
-  const max = index < 3 ? 700 : index === 5 ? 90 : 110
-  return Math.min(100, Math.abs(value) / max * 100)
+/** U-03：该轴软限位（界面单位：平移 µm、转角 °）；没有原生配置时 null。 */
+function axisRange(cfg: NativeConfig | null, hw: HwSide, index: number): [number, number] | null {
+  const arm = cfg?.arms?.[hw]
+  const lo = arm?.soft_min?.[index]
+  const hi = arm?.soft_max?.[index]
+  if (typeof lo !== 'number' || typeof hi !== 'number' || !(hi > lo)) return null
+  return index < 3 ? [lo * 1000, hi * 1000] : [lo, hi]
 }
-/** 计算对应的业务值或展示值。 */
-function poseStyle(values: number[]) {
-  const x = Math.max(-42, Math.min(42, (values[0] ?? 0) / 14))
-  const y = Math.max(-32, Math.min(32, (values[1] ?? 0) / 16))
+/** 当前位置在软限位行程中的百分比（0 = 下限，100 = 上限）。 */
+function axisRatio(value: number, range: [number, number] | null) {
+  if (!range) return 0
+  return Math.max(0, Math.min(100, (value - range[0]) / (range[1] - range[0]) * 100))
+}
+/** 距任一软限位不足行程 5% 视为贴近限位。 */
+function nearLimit(value: number, range: [number, number] | null) {
+  if (!range) return false
+  const margin = (range[1] - range[0]) * 0.05
+  return value <= range[0] + margin || value >= range[1] - margin
+}
+/** 位姿小图：X / Y 按软限位行程缩放到图框，Yaw 直接转角。 */
+function poseStyle(values: number[], rx: [number, number] | null, ry: [number, number] | null) {
+  const norm = (v: number, r: [number, number] | null) => (r ? (v - (r[0] + r[1]) / 2) / ((r[1] - r[0]) / 2) : 0)
+  const x = Math.max(-42, Math.min(42, norm(values[0] ?? 0, rx) * 42))
+  const y = Math.max(-32, Math.min(32, norm(values[1] ?? 0, ry) * 32))
   const yaw = Math.max(-70, Math.min(70, values[5] ?? 0))
   return {
     '--pose-x': `${x}px`,
@@ -38,26 +56,34 @@ function poseStyle(values: number[]) {
 }
 /** 渲染当前界面单元，并连接所需数据。 */
 const ArmMonitor = memo(function ArmMonitor({
-  side,
-  title,
+  hw,
   positions,
-  axisOffset,
   force,
   history,
 }: {
-  side: 'left' | 'right'
-  title: string
+  hw: HwSide
   positions: number[]
-  axisOffset: number
   force: number[]
   history: TelemetrySample[]
 }) {
+  const side = hw === 'hw_left' ? 'left' : 'right'
+  const axisOffset = side === 'left' ? 0 : 6
+  const nativeConfig = useTelemetryStore((state) => state.nativeConfig)
+  const title = armLabel(nativeConfig, hw)
+  const native = useTelemetryStore((state) => state.native)       // ≤10 Hz 提交（T-04）
+  const grip = gripperStatus(native, hw)
+  const tp = native?.teleop as { gripper_synced?: unknown[] } | undefined
+  const syncedRaw = Array.isArray(tp?.gripper_synced) ? tp.gripper_synced[operatorForHw(nativeConfig, hw) === 'left' ? 0 : 1] : undefined
+  // 对位状态只在遥操作 / 录制时有意义（其余时间都是“未对位”，显示出来是噪音）
+  const teleopOn = [3, 4].includes(Number((native?.safety as { state?: unknown } | undefined)?.state))
+  const synced = teleopOn && typeof syncedRaw === 'boolean' ? syncedRaw : null
   const safety = useTelemetryStore((state) => state.config.safety)
   const voltage = useTelemetryStore((state) => isForceVoltage(state.config.force, state.frame.forceStatus))
   const live = useTelemetryStore(forceFeedbackLive)
   const healthy = useTelemetryStore((state) => forceSampleReady(state.frame.forceStatus, side))
   const available = live && healthy
-  const limits = forceChannels.map((_, index) => forceChannelLimits(safety, index))
+  const limits = forceChannels.map((_, index) => nativeForceLimits(nativeConfig, safety, index))
+  const ranges = axes.map((_, index) => axisRange(nativeConfig, hw, index))
   const levels = force.map((value, index) => available && !voltage ? forceChannelLevel(value, limits[index]) : 'pending')
   const valueAt = (index: number) => positions[axisOffset + index] ?? 0
   const poseValues = [
@@ -68,9 +94,9 @@ const ArmMonitor = memo(function ArmMonitor({
     valueAt(4),
     valueAt(5),
   ]
-  const yaw = valueAt(5)
-  const dangerTone = !live ? 'pending' : levels.includes('error') || Math.abs(yaw) >= 70 ? 'danger'
-    : levels.includes('warn') || Math.abs(yaw) >= 60 ? 'warn' : levels.includes('pending') ? 'pending' : 'ok'
+  const atLimit = poseValues.some((v, i) => nearLimit(v, ranges[i]))
+  const dangerTone = !live ? 'pending' : levels.includes('error') ? 'danger'
+    : levels.includes('warn') || atLimit ? 'warn' : levels.includes('pending') ? 'pending' : 'ok'
 
   return (
     <section className={`record-arm-monitor record-arm-monitor-${dangerTone}`}>
@@ -79,6 +105,9 @@ const ArmMonitor = memo(function ArmMonitor({
           <b>{title}</b>
           <span>运动轨迹 / 力觉实时趋势</span>
         </div>
+        <UiTag tone={grip.state === 'ok' ? 'muted' : grip.state === 'error' ? 'error' : 'warning'} title={grip.detail}>
+          夹爪 {grip.value}{synced === null ? '' : synced ? ' · 已对位' : ' · 未对位'}
+        </UiTag>
         <UiTag tone={dangerTone === 'danger' ? 'error' : dangerTone === 'warn' ? 'warning' : dangerTone === 'ok' ? 'success' : 'muted'}>
           {dangerTone === 'danger' ? '风险' : dangerTone === 'warn' ? '注意' : dangerTone === 'ok' ? '平稳' : '待确认'}
         </UiTag>
@@ -89,7 +118,7 @@ const ArmMonitor = memo(function ArmMonitor({
           <div className="record-arm-pose">
             <div className="record-arm-pose-grid" />
             <div className="record-arm-pose-crosshair" />
-            <div className="record-arm-pose-dot" style={poseStyle(poseValues)}>
+            <div className="record-arm-pose-dot" style={poseStyle(poseValues, ranges[0], ranges[1])}>
               <span />
             </div>
             <div className="record-arm-pose-label">
@@ -100,11 +129,13 @@ const ArmMonitor = memo(function ArmMonitor({
           <div className="record-axis-meter-list">
             {axes.map((axis, index) => {
               const value = valueAt(index)
+              const range = ranges[index]
               return (
-                <div className="record-axis-meter" key={axis}>
+                <div className={`record-axis-meter${nearLimit(value, range) ? ' record-axis-meter-near' : ''}`} key={axis}
+                  title={range ? `软限位 ${range[0]} ~ ${range[1]} ${index < 3 ? 'µm' : '°'}（条长 = 在行程中的位置）` : '未读到软限位'}>
                   <span>{axis}</span>
                   <div>
-                    <i style={{ width: `${axisRatio(value, index)}%` }} />
+                    <i style={{ width: `${axisRatio(value, range)}%` }} />
                   </div>
                   <b>{formatAxisValue(value, index)}</b>
                 </div>
@@ -154,8 +185,9 @@ export default function RecordTelemetryPanel() {
   return (
     <UiCard title="运动与力觉监看" bodyStyle={{ padding: 8 }}>
       <div className="record-telemetry-grid">
-        <ArmMonitor side="left" title="左臂" positions={positions} axisOffset={0} force={forceLeft} history={history} />
-        <ArmMonitor side="right" title="右臂" positions={positions} axisOffset={6} force={forceRight} history={history} />
+        {HW_COLUMNS.map((hw) => (
+          <ArmMonitor key={hw} hw={hw} positions={positions} force={hw === 'hw_left' ? forceLeft : forceRight} history={history} />
+        ))}
       </div>
     </UiCard>
   )

@@ -21,7 +21,7 @@ const CTL_CN: Record<string, string> = {
 }
 
 interface Control { name: string; type: string; min: number | null; max: number | null; step: number | null; default: number | null
-  value: number | null; inactive: boolean; menu: Array<{ value: number; label: string }> }
+  value: number | null; inactive: boolean; read_only?: boolean; menu: Array<{ value: number; label: string }> }
 interface Controls { device: string; controls: Control[]; saved?: Record<string, number> | null }
 
 export function NativeCameraCard({ camKey }: { camKey: string }) {
@@ -88,28 +88,29 @@ export function NativeCameraCard({ camKey }: { camKey: string }) {
             <table className="native-axis-table native-param-table">
               <thead><tr><th>控件</th><th>当前</th><th>新值</th><th>范围 / 默认</th></tr></thead>
               <tbody>
-                {ctl.controls.map((k) => (
-                  <tr key={k.name} className={k.inactive ? 'native-axis-disabled' : ''} title={k.inactive ? '受其他控件约束（如自动曝光开着时曝光时间不可改）' : k.name}>
+                {ctl.controls.map((k) => { const locked = k.inactive || Boolean(k.read_only); return (
+                  <tr key={k.name} className={locked ? 'native-axis-disabled' : ''}
+                    title={k.read_only ? '只读控件（相机不允许修改）' : k.inactive ? '受其他控件约束（如自动曝光开着时曝光时间不可改）' : k.name}>
                     <td>{CTL_CN[k.name] ?? k.name}{ctl.saved && k.name in ctl.saved ? <small className="native-overridden">（已保存）</small> : null}</td>
                     <td><small>{k.menu.length ? k.menu.find((m) => m.value === k.value)?.label ?? k.value : String(k.value ?? '—')}</small></td>
                     <td>
                       {k.menu.length ? (
-                        <select className="native-param-input wide" aria-label={k.name} disabled={k.inactive}
+                        <select className="native-param-input wide" aria-label={k.name} disabled={locked}
                           value={edits[k.name] ?? k.value ?? ''} onChange={(e) => setEdits({ ...edits, [k.name]: Number(e.target.value) })}>
                           {k.menu.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                         </select>
                       ) : k.type === 'bool' ? (
-                        <UiSwitch checked={Boolean(edits[k.name] ?? k.value)} disabled={k.inactive} aria-label={k.name}
+                        <UiSwitch checked={Boolean(edits[k.name] ?? k.value)} disabled={locked} aria-label={k.name}
                           onChange={(on) => setEdits({ ...edits, [k.name]: on ? 1 : 0 })} />
                       ) : (
-                        <input className="native-param-input" type="number" aria-label={k.name} disabled={k.inactive}
+                        <input className="native-param-input" type="number" aria-label={k.name} disabled={locked}
                           min={k.min ?? undefined} max={k.max ?? undefined} step={k.step ?? undefined}
                           value={edits[k.name] ?? k.value ?? ''} onChange={(e) => setEdits({ ...edits, [k.name]: Number(e.target.value) })} />
                       )}
                     </td>
                     <td><small>{k.min !== null && k.type !== 'bool' && !k.menu.length ? `${k.min} ~ ${k.max}` : ''}{k.default !== null ? ` · 默认 ${k.default}` : ''}</small></td>
                   </tr>
-                ))}
+                )})}
               </tbody>
             </table>
             <UiSpace size={6} wrap>
