@@ -17,10 +17,38 @@ import { armLabel, frameSideForOperator, HW_COLUMNS, hwForOperator, operatorForH
 import { numberArrayEqual, useFrameField } from '../stores/frameSelectors'
 import { useTelemetryStore } from '../stores/telemetry'
 import { armStatus, cameraStatus, driversStatus, followingStatus, forceStatus as nativeForceStatus, gripperStatus, handStatus, picoStatus, safetyStatus } from '../nativeStatus'
-import type { HwSide } from '../api/nativeWire'
-import type { ConnectionState, TelemetrySample } from '../types'
+import type { HwSide, NativeConfig } from '../api/nativeWire'
+import type { CameraTelemetry, ConnectionState, TelemetrySample } from '../types'
 
 const semanticAxes = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']
+const fallbackCameraLabel: Record<CameraTelemetry['key'], string> = {
+  microscope: '显微相机',
+  global: '全局相机',
+  wrist_left: '左腕相机',
+  wrist_right: '右腕相机',
+}
+/** 兜底构造未出帧/未连接相机的预览遥测对象，确保主界面始终展示全部 4 路相机。 */
+function resolveCamera(
+  cameras: CameraTelemetry[],
+  key: CameraTelemetry['key'],
+  fallbackHealth: ConnectionState = 'pending',
+): CameraTelemetry {
+  const existing = cameras.find((camera) => camera.key === key)
+  if (existing) return existing
+  return {
+    key,
+    label: fallbackCameraLabel[key],
+    fps: 0,
+    timestampSkewMs: 0,
+    frameAgeMs: 0,
+    health: fallbackHealth,
+  }
+}
+/** 优先从后端配置读取相机真实分辨率。 */
+function formatCameraResolution(cfg: NativeConfig | null, key: CameraTelemetry['key']): string | undefined {
+  const info = cfg?.camera_info?.[key]
+  return info ? `${info.width}×${info.height}` : undefined
+}
 /** 计算对应的业务值或展示值。 */
 function forceMagnitude(values: number[]) {
   return Math.sqrt(values.slice(0, 3).reduce((sum, value) => sum + value * value, 0))
@@ -110,13 +138,13 @@ function DeviceChip({
     </button>
   )
 }
-/** 全局硬件状态（B-35 五-E：按新平台取舍——ROS 2 驱动、PICO 4、显微相机、安全状态）。 */
+/** 全局硬件状态（方案 B：顶部并排展示显微 + 全局两路相机预览，右侧为 4 项全局状态卡）。 */
 function GlobalHardwarePanel() {
   const navigate = useNavigate()
   const native = useTelemetryStore((state) => state.native)
   const nativeConfig = useTelemetryStore((state) => state.nativeConfig)
   const wsHz = useTelemetryStore((state) => state.frame.resource.wsHz)
-  const globalCamera = useTelemetryStore((state) => state.frame.cameras.find((camera) => camera.key === 'global'))
+  const cameras = useTelemetryStore((state) => state.frame.cameras)
   const wsLive = useTelemetryStore((state) => state.telemetryLink.state === 'live' && state.frame.wsOk)
   const requested = useTelemetryStore((state) => state.controlSafety.emergencyRequested)
   const snap = wsLive ? native : null
@@ -125,22 +153,41 @@ function GlobalHardwarePanel() {
   const microscope = cameraStatus(snap, nativeConfig, 'microscope')
   const safety = safetyStatus(snap)
   const safetyState: ConnectionState = requested ? 'error' : safety.state
+  const microscopeCamera = resolveCamera(cameras, 'microscope', microscope.state)
+  const globalCamera = resolveCamera(cameras, 'global')
  /** 描述当前方法的功能边界。 */
  const go = (hash: string) => navigate(`/settings#${hash}`)
 
   return (
     <section className="hardware-panel global-hardware-panel">
       <div className="hardware-section-title">
-        <span><ShieldCheck size={17} />全局硬件状态</span>
+        <span><ShieldCheck size={18} />全局硬件状态</span>
         <UiSpace size={6} wrap>
           <MetricPill state={drivers.state} label="ROS 2" />
-          <MetricPill state={globalCamera?.health ?? 'pending'} label="全局相机" />
+          <MetricPill state={microscopeCamera.health} label="显微相机" />
+          <MetricPill state={globalCamera.health} label="全局相机" />
           <MetricPill state={pico.state} label="PICO 4" />
           <MetricPill state={safetyState} label={requested ? '已请求急停' : safety.value} />
         </UiSpace>
       </div>
       <div className="global-hardware-layout">
-        {globalCamera && <CameraPreview camera={globalCamera} compact onClick={() => go('camera-global')} />}
+        <div className="global-camera-pair">
+          <CameraPreview
+            camera={microscopeCamera}
+            compact
+            streamWidth={960}
+            allowFullscreen
+            resolution={formatCameraResolution(nativeConfig, 'microscope')}
+            onClick={() => go('camera-microscope')}
+          />
+          <CameraPreview
+            camera={globalCamera}
+            compact
+            allowFullscreen
+            resolution={formatCameraResolution(nativeConfig, 'global')}
+            onClick={() => go('camera-global')}
+          />
+        </div>
         <div className="global-hardware-grid">
           <HardwareStatusButton
             label="ROS 2 驱动节点"
@@ -207,7 +254,8 @@ function ArmHardwarePanel({
   const hardwareSide = frameSideForOperator(nativeConfig, side)
   const isHardwareLeft = hardwareSide === 'left'
   const wristKey = wristCameraForHw(hw)
-  const wristCamera = useTelemetryStore((state) => state.frame.cameras.find((camera) => camera.key === wristKey))
+  const cameras = useTelemetryStore((state) => state.frame.cameras)
+  const wristCamera = resolveCamera(cameras, wristKey)
   const label = armLabel(nativeConfig, hw)
   const axisOffset = isHardwareLeft ? 0 : 6
   const forceValues = isHardwareLeft ? forceLeft : forceRight
@@ -255,7 +303,13 @@ function ArmHardwarePanel({
 
       <div className="arm-hardware-layout">
         <div className="arm-camera-block">
-          {wristCamera && <CameraPreview camera={wristCamera} compact onClick={() => go(wristKey === 'wrist_left' ? 'camera-left' : 'camera-right')} />}
+          <CameraPreview
+            camera={wristCamera}
+            compact
+            allowFullscreen
+            resolution={formatCameraResolution(nativeConfig, wristKey)}
+            onClick={() => go(wristKey === 'wrist_left' ? 'camera-left' : 'camera-right')}
+          />
         </div>
         <div className="arm-axis-monitor">
           <div className="axis-readout-compact">
@@ -277,11 +331,11 @@ function ArmHardwarePanel({
           <div className="axis-chart-pair">
             <button className="axis-chart-card" type="button" onClick={() => go('motion-left')}>
               <UiText strong>平移轴位置 · µm</UiText>
-              <AxisGroupChart history={history} side={hardwareSide} group="translation" />
+              <AxisGroupChart history={history} side={hardwareSide} group="translation" height="100%" />
             </button>
             <button className="axis-chart-card" type="button" onClick={() => go('motion-left')}>
               <UiText strong>旋转轴角度 · °</UiText>
-              <AxisGroupChart history={history} side={hardwareSide} group="rotation" />
+              <AxisGroupChart history={history} side={hardwareSide} group="rotation" height="100%" />
             </button>
           </div>
         </div>
@@ -290,7 +344,7 @@ function ArmHardwarePanel({
       <div className="arm-force-layout">
         <button className="force-chart-card" type="button" onClick={() => go('force-left')}>
           <UiText strong>{forceModel} {voltage ? '未标定电压' : '六维力觉'}</UiText>
-          <ForceChart history={history} side={hardwareSide} height={116} voltage={voltage} />
+          <ForceChart history={history} side={hardwareSide} height="100%" voltage={voltage} />
         </button>
         <div className="force-summary-card">
           <b>{!forceReady ? '力觉反馈不可用' : voltage ? '未标定 · V' : `|F| ${(forceNorm * 1000).toFixed(0)} mN`}</b>

@@ -146,10 +146,10 @@ const ArmMonitor = memo(function ArmMonitor({
 
         <div className="record-arm-chart-stack">
           <div className="record-mini-chart">
-            <AxisGroupChart history={history} side={side} group="translation" height={96} />
+            <AxisGroupChart history={history} side={side} group="translation" height="100%" />
           </div>
           <div className="record-mini-chart">
-            <AxisGroupChart history={history} side={side} group="rotation" height={96} />
+            <AxisGroupChart history={history} side={side} group="rotation" height="100%" />
           </div>
         </div>
 
@@ -168,7 +168,7 @@ const ArmMonitor = memo(function ArmMonitor({
             })}
           </div>
           <div className="record-force-chart">
-            <ForceChart history={history} side={side} height={126} voltage={voltage} />
+            <ForceChart history={history} side={side} height="100%" voltage={voltage} />
           </div>
         </div>
       </div>

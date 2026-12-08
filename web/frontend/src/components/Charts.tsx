@@ -10,9 +10,8 @@ import { axisHues, axisNames, forceChannels } from '../data'
 import { recentForceHistory } from '../forceDisplay'
 import type { TelemetrySample } from '../types'
 
-const axisText = '#7a8b9c'
+const axisText = '#5c7085'
 const gridColor = '#e5e9f0'
-const axisFont = '11px ui-monospace, Consolas, monospace'
 const lineColor = '#d9e0e8'
 // 曲线配色避开状态色（红、橙、绿），这些颜色只用于正常/注意/风险。
 // X/Y/Z 与 Roll/Pitch/Yaw、Fx/Fy/Fz 与 Mx/My/Mz 按轴共用色相；力矩用虚线与力区分。
@@ -22,7 +21,7 @@ const semanticAxes = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']
 
 interface HistoryProps {
   history: TelemetrySample[]
-  height?: number
+  height?: number | string
 }
 
 interface SeriesSpec {
@@ -35,7 +34,7 @@ interface SeriesSpec {
 interface LiveLineChartProps {
   series: SeriesSpec[]
   times?: number[]
-  height?: number
+  height?: number | string
   yUnit?: string
   yMin?: number
   yMax?: number
@@ -110,12 +109,15 @@ function LiveLineChart({
         const value = min + range * (i / yTicks)
         return Math.abs(value) >= 10 ? value.toFixed(0) : value.toFixed(1)
       })
+      const axisFont = width >= 460
+        ? '13px ui-monospace, Consolas, monospace'
+        : '12px ui-monospace, Consolas, monospace'
       ctx.font = axisFont
       // 左边距按最宽刻度留出，单位单独占顶部一行，避免与最上方刻度重叠。
       const labelWidth = Math.max(...tickLabels.map((label) => ctx.measureText(label).width))
-      const padLeft = Math.max(28, Math.ceil(labelWidth) + 8)
+      const padLeft = Math.max(32, Math.ceil(labelWidth) + 10)
       const padRight = 8
-      const padTop = yUnit ? 20 : 6
+      const padTop = yUnit ? 22 : 6
       const padBottom = showXLabels ? 18 : 6
       const plotW = Math.max(1, width - padLeft - padRight)
       const plotH = Math.max(1, cssHeight - padTop - padBottom)
@@ -187,18 +189,19 @@ function LiveLineChart({
   return (
     <div
       data-testid={testId}
-      style={{ width: '100%', height, display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' }}
+      className="live-line-chart"
+      style={{ width: '100%', height, minHeight: 0, display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' }}
       {...dataAttrs}
     >
-      <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 6, rowGap: 0, marginBottom: 2, minHeight: 14 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 8, rowGap: 2, marginBottom: 3, minHeight: 16 }}>
         {series.map((item) => (
           <span
             key={item.name}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
-              fontSize: 10,
+              gap: 4,
+              fontSize: 'clamp(11px, 0.72vw, 14px)',
               color: 'var(--color-text-secondary)',
               fontWeight: 600,
             }}

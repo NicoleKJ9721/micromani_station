@@ -198,7 +198,7 @@ select {
 .top-status {
   margin-left: auto;
   min-width: 0;
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 .metric-pill,
@@ -242,7 +242,7 @@ select {
   border-right: 1px solid var(--color-border);
   background: var(--color-bg-card);
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .nav-link {
@@ -2276,8 +2276,7 @@ select {
   display: grid;
   gap: 6px;
   flex-shrink: 0;
-  max-height: 50%;
-  overflow-y: auto;
+  overflow: visible;
   padding: 0 10px 8px;
 }
 
@@ -2306,10 +2305,11 @@ select {
 
 .log-quick-filters {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 .log-quick-filters .ui-btn {
@@ -2478,8 +2478,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - 160px);
-  overflow: auto;
+  overflow: visible;
 }
 
 .dataset-list,
@@ -3203,7 +3202,7 @@ select {
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
-  overflow-x: auto;
+  overflow: visible;
   border: 1px solid var(--color-border);
   border-radius: 8px;
   background: var(--color-bg-muted);
@@ -3215,10 +3214,10 @@ select {
 
 .rotation-work-table {
   width: 100%;
-  min-width: 780px;
+  min-width: 0;
   border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 12px;
+  table-layout: auto;
+  font-size: clamp(12px, 0.78vw, 15px);
 }
 
 .rotation-work-table th,
@@ -3369,17 +3368,17 @@ select {
 }
 
 .axis-map-table-wrap {
-  overflow-x: auto;
+  overflow: visible;
   border: 1px solid var(--color-border);
   border-radius: 8px;
 }
 
 .axis-map-table {
   width: 100%;
-  min-width: 1390px;
+  min-width: 0;
   border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 12px;
+  table-layout: auto;
+  font-size: clamp(12px, 0.78vw, 15px);
 }
 
 .axis-map-table th,
@@ -4910,7 +4909,8 @@ select {
   .top-status {
     width: 100%;
     margin-left: 0;
-    overflow-x: auto;
+    overflow: hidden;
+    flex-wrap: wrap;
     flex-shrink: 0;
   }
 
@@ -5134,7 +5134,8 @@ select {
 
   .status-bar {
     min-height: 30px;
-    overflow-x: auto;
+    overflow: hidden;
+    flex-wrap: wrap;
     padding: 4px 8px;
   }
 
@@ -6172,3 +6173,1238 @@ select {
 /* U-06：数据集质检条目 */
 .check-item-error { border-color: var(--color-danger-border); background: var(--color-danger-light); color: var(--color-danger-text); }
 .check-item-muted { color: var(--color-text-secondary, #6b7280); }
+
+/* ==========================================================================
+ * 全屏最大化自适应、方案 B 主界面 4 路相机预览、消除子区域滚动条与字体放大
+ * ========================================================================== */
+
+/* 1. 显微相机 16:9 比例、相机全屏按钮与全屏铺满 */
+.camera-frame-microscope {
+  aspect-ratio: 16 / 9;
+}
+
+.camera-frame:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+}
+
+.camera-fullscreen-btn {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: clamp(28px, 1.9vw, 38px);
+  height: clamp(28px, 1.9vw, 38px);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 7px;
+  background: rgba(13, 27, 42, 0.72);
+  color: #fff;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.camera-fullscreen-btn:hover,
+.camera-fullscreen-btn:focus-visible {
+  background: var(--color-primary);
+  transform: scale(1.04);
+}
+
+/* 2. 方案 B：顶部全局硬件面板并排展示「显微 + 全局」两路相机 */
+.global-camera-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: clamp(8px, 0.75vw, 14px);
+  min-width: 0;
+  min-height: 0;
+}
+
+.global-hardware-layout {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: clamp(10px, 0.85vw, 16px);
+  padding: clamp(8px, 0.75dvh, 14px) clamp(10px, 0.85vw, 16px);
+  align-items: stretch;
+}
+
+/* 图表在卡片内弹性铺满 */
+.axis-chart-card .live-line-chart {
+  flex: 1 1 0;
+  min-height: 110px;
+}
+
+.force-chart-card .live-line-chart {
+  flex: 1 1 0;
+  min-height: 118px;
+}
+
+/* 3. 全局壳层与主界面字体按屏幕尺寸自适应放大（兼顾 1080p 与 4K 原生 100% 缩放） */
+.top-bar {
+  height: clamp(46px, 4.4dvh, 62px);
+  min-height: clamp(46px, 4.4dvh, 62px);
+  padding: 0 clamp(12px, 1vw, 20px);
+}
+
+.brand-lockup {
+  min-width: auto;
+  flex-shrink: 0;
+}
+
+.brand-lockup .ui-text-strong {
+  font-size: clamp(15px, 0.95vw, 22px);
+}
+
+.brand-lockup .ui-text-secondary,
+.brand-lockup .ant-typography-secondary {
+  font-size: clamp(11px, 0.65vw, 15px);
+}
+
+.work-area {
+  grid-template-columns: clamp(72px, 4.4vw, 96px) minmax(0, 1fr);
+}
+
+.nav-link {
+  height: clamp(44px, 5.4dvh, 66px);
+  font-size: clamp(12px, 0.72vw, 16px);
+  gap: clamp(3px, 0.35dvh, 6px);
+}
+
+.nav-emergency.ui-btn {
+  min-height: clamp(46px, 5.2dvh, 64px);
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.ui-btn {
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+.ui-segmented button {
+  font-size: clamp(13px, 0.78vw, 17px);
+  padding: clamp(6px, 0.55dvh, 10px) clamp(12px, 0.9vw, 18px);
+}
+
+.ui-tag {
+  height: clamp(24px, 2.2dvh, 32px);
+  padding: 0 clamp(8px, 0.6vw, 12px);
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.ui-title-2 { font-size: clamp(18px, 1.15vw, 26px); }
+.ui-title-3 { font-size: clamp(16px, 0.95vw, 22px); }
+.ui-title-4 { font-size: clamp(14px, 0.85vw, 19px); }
+
+.top-status .ui-text {
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+.status-bar {
+  min-height: clamp(30px, 2.8dvh, 42px);
+  padding: 0 clamp(12px, 0.9vw, 18px);
+  gap: clamp(6px, 0.55vw, 12px);
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.status-bar .ui-text {
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.safety-dock {
+  padding: clamp(6px, 0.6dvh, 10px) clamp(12px, 0.9vw, 18px);
+}
+
+.safety-dock .emergency-stop-button.ui-btn {
+  height: clamp(48px, 4.8dvh, 64px);
+}
+
+.emergency-stop-copy strong {
+  font-size: clamp(15px, 0.95vw, 20px);
+}
+
+.emergency-stop-copy small {
+  font-size: clamp(11px, 0.68vw, 15px);
+}
+
+.hardware-section-title {
+  min-height: clamp(38px, 3.6dvh, 52px);
+  padding: clamp(6px, 0.65dvh, 12px) clamp(12px, 0.9vw, 18px);
+  font-size: clamp(15px, 0.95vw, 22px);
+}
+
+.hardware-status-button-head span {
+  font-size: clamp(13px, 0.8vw, 18px);
+}
+
+.hardware-status-button b {
+  font-size: clamp(15px, 1vw, 23px);
+  line-height: 1.2;
+}
+
+.hardware-status-button small {
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.device-chip-row {
+  gap: clamp(6px, 0.45vw, 10px);
+  padding: clamp(6px, 0.55dvh, 10px) clamp(10px, 0.85vw, 16px);
+}
+
+.device-chip {
+  min-height: clamp(34px, 3.1dvh, 46px);
+  padding: clamp(4px, 0.4dvh, 8px) clamp(8px, 0.65vw, 12px);
+  font-size: clamp(12px, 0.74vw, 17px);
+}
+
+.device-chip b {
+  font-size: clamp(13px, 0.78vw, 18px);
+}
+
+.camera-label {
+  font-size: clamp(13px, 0.78vw, 18px);
+  padding: clamp(4px, 0.35dvh, 7px) clamp(8px, 0.6vw, 12px);
+}
+
+.camera-placeholder {
+  font-size: clamp(13px, 0.8vw, 18px);
+}
+
+.axis-readout-row {
+  grid-template-columns: clamp(36px, 2.4vw, 52px) repeat(3, minmax(0, 1fr));
+  gap: clamp(5px, 0.45vw, 8px);
+}
+
+.axis-readout-row > small,
+.force-readout-column > small {
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.axis-readout-compact span {
+  height: clamp(34px, 3.1dvh, 46px);
+  padding: clamp(4px, 0.4dvh, 8px) clamp(7px, 0.55vw, 11px);
+  font-size: clamp(13px, 0.78vw, 18px);
+}
+
+.axis-readout-compact em {
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.axis-chart-card .ui-text,
+.force-chart-card .ui-text {
+  font-size: clamp(13px, 0.78vw, 18px);
+}
+
+.force-summary-card > b {
+  font-size: clamp(17px, 1.1vw, 25px);
+}
+
+.force-summary-card .force-readout-compact b {
+  font-size: clamp(12px, 0.74vw, 17px);
+}
+
+.force-summary-card .force-readout-compact em {
+  font-size: clamp(15px, 0.95vw, 22px);
+}
+
+.hardware-metric-box small,
+.hardware-metric-box em {
+  font-size: clamp(12px, 0.7vw, 15px);
+}
+
+.hardware-metric-box b {
+  font-size: clamp(15px, 0.9vw, 20px);
+}
+
+.record-camera-meta-row {
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+.record-camera-label,
+.record-camera-fps,
+.record-camera-resolution {
+  font-size: clamp(12px, 0.72vw, 15px);
+  padding: 2px 6px;
+}
+
+.ui-alert {
+  font-size: clamp(13px, 0.78vw, 16px);
+}
+
+.hardware-dashboard-page .camera-meta-grid {
+  gap: 4px 6px;
+}
+
+.log-toolbar {
+  min-height: clamp(38px, 3.6dvh, 50px);
+}
+
+.log-actions .ui-text {
+  font-size: clamp(12px, 0.7vw, 15px);
+}
+
+.log-line {
+  font-size: clamp(12px, 0.7vw, 15px);
+}
+
+/* 4. 桌面全屏最大化布局：主界面 100% 撑满视口，子区域与主内容区无滚动条 */
+@media (min-width: 1201px) and (min-height: 700px) {
+  .app-shell:not(:has(.log-panel-open)) .main-content:has(.hardware-dashboard-page) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: clamp(8px, 0.85dvh, 14px) clamp(10px, 0.85vw, 16px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .main-content:has(.hardware-dashboard-page)::after {
+    display: none;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .main-content:has(.hardware-dashboard-page) > .ui-alert {
+    flex: 0 0 auto;
+    margin-bottom: clamp(6px, 0.6dvh, 10px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page {
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+    display: grid;
+    grid-template-rows: minmax(0, 0.92fr) minmax(0, 1.48fr);
+    gap: clamp(8px, 0.85dvh, 14px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .global-hardware-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .global-hardware-layout {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .global-camera-pair,
+  .app-shell:not(:has(.log-panel-open)) .global-hardware-grid {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .global-hardware-grid {
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-status-button {
+    min-height: 0;
+    height: 100%;
+    justify-content: center;
+    padding: clamp(8px, 0.85dvh, 16px) clamp(10px, 0.9vw, 18px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .arm-hardware-grid {
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    gap: clamp(8px, 0.85vw, 14px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .arm-hardware-panel {
+    height: 100%;
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .arm-hardware-layout {
+    flex: 1.15 1 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+    gap: clamp(8px, 0.8vw, 14px);
+    padding: 0 clamp(10px, 0.85vw, 16px) clamp(6px, 0.65dvh, 12px);
+    align-items: stretch;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .arm-camera-block,
+  .app-shell:not(:has(.log-panel-open)) .arm-axis-monitor {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .axis-chart-pair {
+    flex: 1 1 0;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .axis-chart-card {
+    height: 100%;
+    min-height: 0;
+    padding: clamp(6px, 0.55dvh, 10px) clamp(8px, 0.7vw, 12px) 4px;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .arm-force-layout {
+    flex: 0.92 1 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.98fr);
+    gap: clamp(8px, 0.8vw, 14px);
+    padding: 0 clamp(10px, 0.85vw, 16px) clamp(8px, 0.75dvh, 14px);
+    align-items: stretch;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .force-chart-card,
+  .app-shell:not(:has(.log-panel-open)) .force-summary-card {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .force-summary-card {
+    justify-content: space-between;
+    padding: clamp(8px, 0.75dvh, 14px) clamp(10px, 0.8vw, 16px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .force-summary-card .force-readout-compact {
+    flex: 1 1 0;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .force-readout-column {
+    grid-template-rows: auto repeat(3, minmax(0, 1fr));
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .force-readout-compact span {
+    height: auto;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page .camera-preview {
+    height: 100%;
+    min-height: 0;
+    gap: clamp(4px, 0.45dvh, 8px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page .camera-preview .camera-frame {
+    flex: 1 1 0;
+    min-height: 0;
+    height: auto;
+    aspect-ratio: auto;
+    background: #0f172a;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page .camera-meta {
+    flex: 0 0 auto;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page .axis-chart-card .live-line-chart,
+  .app-shell:not(:has(.log-panel-open)) .hardware-dashboard-page .force-chart-card .live-line-chart {
+    flex: 1 1 0;
+    min-height: 64px;
+  }
+}
+
+/* 2K / 4K 大屏即使展开日志面板也保持主界面无滚动条全屏自适应 */
+@media (min-width: 1920px) and (min-height: 1200px) {
+  .main-content:has(.hardware-dashboard-page) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: clamp(10px, 0.85dvh, 16px) clamp(12px, 0.85vw, 18px);
+  }
+
+  .main-content:has(.hardware-dashboard-page)::after {
+    display: none;
+  }
+
+  .main-content:has(.hardware-dashboard-page) > .ui-alert {
+    flex: 0 0 auto;
+    margin-bottom: clamp(6px, 0.6dvh, 10px);
+  }
+
+  .hardware-dashboard-page {
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+    display: grid;
+    grid-template-rows: minmax(0, 0.92fr) minmax(0, 1.48fr);
+    gap: clamp(10px, 0.85dvh, 16px);
+  }
+
+  .global-hardware-panel,
+  .arm-hardware-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  .global-hardware-layout { flex: 1 1 0; min-height: 0; }
+  .global-camera-pair, .global-hardware-grid, .arm-hardware-grid { height: 100%; min-height: 0; align-items: stretch; }
+  .global-hardware-grid { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  .hardware-status-button { min-height: 0; height: 100%; justify-content: center; }
+  .arm-hardware-layout { flex: 1.15 1 0; min-height: 0; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr); align-items: stretch; }
+  .arm-camera-block, .arm-axis-monitor { height: 100%; min-height: 0; }
+  .axis-chart-pair { flex: 1 1 0; min-height: 0; align-items: stretch; }
+  .axis-chart-card, .force-chart-card, .force-summary-card { height: 100%; min-height: 0; }
+  .arm-force-layout { flex: 0.92 1 0; min-height: 0; grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.98fr); align-items: stretch; }
+  .force-summary-card { justify-content: space-between; }
+  .force-summary-card .force-readout-compact { flex: 1 1 0; min-height: 0; align-items: stretch; }
+  .force-readout-column { grid-template-rows: auto repeat(3, minmax(0, 1fr)); height: 100%; min-height: 0; }
+  .force-readout-compact span { height: auto; min-height: 0; }
+  .hardware-dashboard-page .camera-preview { height: 100%; min-height: 0; }
+  .hardware-dashboard-page .camera-preview .camera-frame { flex: 1 1 0; min-height: 0; height: auto; aspect-ratio: auto; background: #0f172a; }
+  .hardware-dashboard-page .camera-meta { flex: 0 0 auto; }
+  .hardware-dashboard-page .axis-chart-card .live-line-chart,
+  .hardware-dashboard-page .force-chart-card .live-line-chart { flex: 1 1 0; min-height: 64px; }
+}
+
+/* 5. 中窄屏回落：无横向溢出，保持全部 4 路相机清晰可见 */
+@media (max-width: 1200px) {
+  .global-hardware-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .global-camera-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .arm-force-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .global-camera-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+ * 工业上位机统一字号与排版升级：录制页 / 数据集页 / 设置页（清晰易读、好用、稳定）
+ * ========================================================================== */
+
+/* --- 共享基础控件：卡片、标题、按钮、输入、表格、标签页 --- */
+body {
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.page-header {
+  padding: clamp(12px, 1.1dvh, 18px) clamp(16px, 1.15vw, 24px);
+  gap: clamp(12px, 1vw, 20px);
+}
+
+.page-header h2,
+.page-header .ui-title-2 {
+  font-size: clamp(20px, 1.25vw, 28px);
+  margin: 0 0 4px;
+}
+
+.page-header .ui-text-secondary {
+  font-size: clamp(13px, 0.8vw, 17px);
+}
+
+.section-title {
+  font-size: clamp(16px, 0.98vw, 22px);
+  min-height: clamp(30px, 2.8dvh, 42px);
+}
+
+.ui-card-head {
+  min-height: clamp(42px, 3.8dvh, 56px);
+  padding: clamp(8px, 0.75dvh, 14px) clamp(14px, 1vw, 20px);
+  font-size: clamp(15px, 0.95vw, 22px);
+  background: linear-gradient(180deg, #ffffff, #f8fafd);
+}
+
+.ui-card-body {
+  padding: clamp(12px, 1.05dvh, 18px) clamp(14px, 1vw, 20px);
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.ui-btn {
+  min-height: clamp(36px, 3.2dvh, 46px);
+  padding: 0 clamp(14px, 0.95vw, 20px);
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.ui-card-head .ui-btn {
+  min-height: clamp(32px, 2.8dvh, 40px);
+}
+
+.ui-input,
+.ui-select {
+  height: clamp(36px, 3.2dvh, 46px);
+  padding: 0 clamp(10px, 0.75vw, 14px);
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.ui-textarea {
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.ui-table {
+  font-size: clamp(14px, 0.82vw, 18px);
+}
+
+.ui-table th {
+  font-size: clamp(13px, 0.78vw, 17px);
+  padding: clamp(9px, 0.8dvh, 14px) clamp(12px, 0.9vw, 18px);
+}
+
+.ui-table td {
+  padding: clamp(9px, 0.8dvh, 14px) clamp(12px, 0.9vw, 18px);
+}
+
+.ui-table tbody tr:hover td,
+.native-axis-table tbody tr:hover td {
+  background: #f8fafd;
+}
+
+.ui-tabs-nav {
+  gap: clamp(6px, 0.5vw, 12px);
+  padding: clamp(4px, 0.4dvh, 8px) clamp(6px, 0.5vw, 10px);
+  margin-bottom: clamp(10px, 1dvh, 16px);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-card);
+  box-shadow: var(--shadow-sm);
+}
+
+.ui-tabs-nav button {
+  font-size: clamp(15px, 0.92vw, 20px);
+  padding: clamp(9px, 0.85dvh, 14px) clamp(16px, 1.2vw, 26px);
+  border-radius: 8px;
+  border-bottom: 0;
+}
+
+.ui-tabs-nav button.on {
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+
+.module-group {
+  gap: clamp(8px, 0.8dvh, 14px);
+}
+
+.module-group-head {
+  font-size: clamp(16px, 1vw, 22px);
+  padding: 3px 0 3px 12px;
+  border-left-width: 4px;
+}
+
+.module-group-head small {
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+input[type="checkbox"] {
+  width: clamp(16px, 1.05vw, 22px);
+  height: clamp(16px, 1.05vw, 22px);
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+/* --- 录制页 (/record)：全屏工控录制台、4 路相机底边对齐、清晰大字 --- */
+.record-page {
+  gap: clamp(8px, 0.8dvh, 14px);
+}
+
+.record-page-layout {
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 21vw, 560px);
+  gap: clamp(10px, 0.9vw, 16px);
+  align-items: stretch;
+}
+
+.record-page-main,
+.record-page-side {
+  gap: clamp(10px, 0.85dvh, 14px);
+}
+
+.record-camera-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: clamp(8px, 0.75vw, 14px);
+  align-items: stretch;
+}
+
+.record-camera-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.record-camera-meta-row {
+  min-height: clamp(30px, 2.8dvh, 42px);
+  padding: 2px 4px 6px;
+  font-size: clamp(14px, 0.85vw, 19px);
+}
+
+/* 4 路相机统一比例和高度，底边齐平不出现参差台阶 */
+.record-camera-global,
+.record-camera-wrist_left,
+.record-camera-wrist_right,
+.record-camera-microscope {
+  aspect-ratio: 16 / 9;
+  max-height: clamp(200px, 27dvh, 460px);
+}
+
+.record-camera-placeholder {
+  font-size: clamp(14px, 0.85vw, 19px);
+}
+
+.record-camera-placeholder-copy small {
+  font-size: clamp(12px, 0.75vw, 16px);
+}
+
+.record-telemetry-grid {
+  gap: clamp(10px, 0.9vw, 16px);
+  align-items: stretch;
+}
+
+.record-arm-monitor {
+  padding: clamp(10px, 0.9dvh, 16px) clamp(12px, 0.95vw, 18px);
+  gap: clamp(8px, 0.75dvh, 14px);
+}
+
+.record-arm-monitor-head b {
+  font-size: clamp(16px, 0.98vw, 22px);
+}
+
+.record-arm-monitor-head span {
+  font-size: clamp(12px, 0.75vw, 16px);
+}
+
+.record-arm-monitor-body {
+  grid-template-columns: minmax(170px, 0.82fr) minmax(180px, 1fr) minmax(220px, 1.15fr);
+  gap: clamp(10px, 0.85vw, 16px);
+  align-items: stretch;
+}
+
+.record-arm-pose {
+  min-height: clamp(130px, 12dvh, 210px);
+}
+
+.record-arm-pose-label {
+  font-size: clamp(12px, 0.72vw, 16px);
+}
+
+.record-axis-meter-list {
+  gap: clamp(5px, 0.45dvh, 9px);
+}
+
+.record-axis-meter {
+  grid-template-columns: clamp(38px, 2.5vw, 56px) minmax(0, 1fr) clamp(86px, 5.4vw, 132px);
+  gap: clamp(6px, 0.5vw, 10px);
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+.record-axis-meter > div,
+.record-force-meter > div {
+  height: clamp(7px, 0.6dvh, 10px);
+}
+
+.record-axis-meter b {
+  font-size: clamp(13px, 0.8vw, 17px);
+}
+
+.record-mini-chart {
+  flex: 1 1 0;
+  height: auto;
+  min-height: clamp(104px, 10dvh, 180px);
+  padding: 6px 8px 4px;
+}
+
+.record-force-meter-grid {
+  gap: clamp(6px, 0.5vw, 10px);
+}
+
+.record-force-meter {
+  padding: clamp(6px, 0.55dvh, 10px) clamp(8px, 0.65vw, 12px);
+  gap: 4px;
+}
+
+.record-force-meter span {
+  font-size: clamp(12px, 0.74vw, 16px);
+}
+
+.record-force-meter b {
+  font-size: clamp(15px, 0.92vw, 21px);
+}
+
+.record-force-chart {
+  flex: 1 1 0;
+  height: auto;
+  min-height: clamp(128px, 13dvh, 230px);
+  padding: 6px 8px 4px;
+}
+
+.record-dataset-bar {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.8fr) auto;
+  gap: clamp(8px, 0.75vw, 14px);
+  align-items: center;
+}
+
+.native-record-flow {
+  gap: clamp(6px, 0.55vw, 12px);
+}
+
+.native-record-flow span {
+  padding: clamp(5px, 0.5dvh, 9px) clamp(14px, 1vw, 22px);
+  font-size: clamp(14px, 0.84vw, 18px);
+  font-weight: 700;
+}
+
+.record-action-bar .ui-btn {
+  min-height: clamp(42px, 3.8dvh, 54px);
+  padding: 0 clamp(18px, 1.3vw, 28px);
+  font-size: clamp(15px, 0.94vw, 20px);
+  font-weight: 700;
+}
+
+.native-force-grid {
+  gap: clamp(8px, 0.7vw, 14px);
+}
+
+.native-force-grid > div {
+  padding: clamp(8px, 0.8dvh, 14px) clamp(8px, 0.6vw, 12px);
+  gap: 4px;
+  background: var(--color-bg-muted);
+}
+
+.native-force-grid small {
+  font-size: clamp(12px, 0.75vw, 16px);
+  color: var(--color-text-secondary);
+}
+
+.native-force-grid b {
+  font-size: clamp(18px, 1.15vw, 26px);
+  color: var(--color-text-primary);
+}
+
+.native-record-stats b {
+  font-size: clamp(20px, 1.3vw, 30px);
+}
+
+.record-safety-values {
+  gap: clamp(8px, 0.75dvh, 14px);
+  font-size: clamp(14px, 0.84vw, 18px);
+}
+
+.record-safety-load small {
+  font-size: clamp(13px, 0.78vw, 17px);
+}
+
+.record-safety-load b {
+  font-size: clamp(15px, 0.92vw, 20px);
+}
+
+.record-nodes {
+  gap: clamp(6px, 0.6dvh, 10px);
+  font-size: clamp(14px, 0.84vw, 18px);
+}
+
+.episode-history-empty {
+  color: var(--color-text-muted);
+  font-size: clamp(14px, 0.82vw, 18px);
+  text-align: center;
+  padding: clamp(16px, 1.8dvh, 32px) 0;
+}
+
+.episode-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.55dvh, 10px);
+}
+
+.episode-history-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(8px, 0.6vw, 12px);
+  padding: clamp(7px, 0.65dvh, 11px) clamp(10px, 0.75vw, 14px);
+  border-radius: 7px;
+  background: var(--color-bg-muted);
+}
+
+.episode-history-id {
+  font-weight: 700;
+  font-size: clamp(14px, 0.84vw, 18px);
+  color: var(--color-text-primary);
+}
+
+.episode-history-meta {
+  overflow: hidden;
+  font-size: clamp(13px, 0.78vw, 17px);
+  color: var(--color-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.episode-history-error {
+  color: var(--color-danger-text);
+  font-size: clamp(13px, 0.78vw, 16px);
+  text-align: center;
+  padding-top: 4px;
+}
+
+/* 录制页在 2K/4K 全屏最大化下铺满整个视口，右侧历史卡片自动伸展对齐底边 */
+@media (min-width: 1440px) and (min-height: 820px) {
+  .app-shell:not(:has(.log-panel-open)) .main-content:has(.record-page) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: clamp(8px, 0.85dvh, 14px) clamp(10px, 0.85vw, 16px);
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .main-content:has(.record-page)::after {
+    display: none;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-layout {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-main {
+    height: 100%;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-main > .ui-card:nth-child(2) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-main > .ui-card:nth-child(2) > .ui-card-body {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-telemetry-grid {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-arm-monitor {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-arm-monitor-body {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-arm-visual-stack,
+  .app-shell:not(:has(.log-panel-open)) .record-arm-chart-stack,
+  .app-shell:not(:has(.log-panel-open)) .record-force-monitor {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-arm-pose {
+    flex: 1 1 0;
+    min-height: 96px;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-mini-chart,
+  .app-shell:not(:has(.log-panel-open)) .record-force-chart {
+    min-height: 84px;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-side {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .app-shell:not(:has(.log-panel-open)) .record-page-side > .ui-card:last-child {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+}
+
+/* --- 数据集页 (/dataset)：合理分栏比例、撑满全屏高度、放大文字与清晰空态 --- */
+.dataset-review-page {
+  gap: clamp(10px, 0.9dvh, 16px);
+  min-height: 100%;
+}
+
+.dataset-review-layout {
+  flex: 1 1 auto;
+  grid-template-columns: clamp(340px, 22vw, 520px) minmax(0, 1fr);
+  gap: clamp(12px, 1vw, 18px);
+  align-items: stretch;
+}
+
+.dataset-browser {
+  gap: clamp(10px, 0.9dvh, 16px);
+  padding: clamp(14px, 1.15dvh, 20px) clamp(16px, 1.1vw, 22px);
+}
+
+.dataset-row-button,
+.episode-row-button {
+  padding: clamp(10px, 0.85dvh, 14px) clamp(12px, 0.9vw, 16px);
+  gap: 8px;
+}
+
+.dataset-row-button b,
+.episode-row-button b {
+  font-size: clamp(15px, 0.88vw, 19px);
+}
+
+.dataset-row-button small,
+.episode-row-button small {
+  font-size: clamp(13px, 0.76vw, 16px);
+}
+
+.dataset-empty-panel {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  min-height: clamp(320px, 55dvh, 900px);
+}
+
+.dataset-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: clamp(10px, 1dvh, 16px);
+  max-width: 680px;
+  padding: 24px;
+}
+
+.dataset-empty-icon {
+  color: var(--color-primary);
+  opacity: 0.7;
+}
+
+.dataset-empty-state .empty {
+  font-size: clamp(18px, 1.15vw, 26px);
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.dataset-empty-state .ui-text-secondary {
+  font-size: clamp(14px, 0.85vw, 18px);
+  line-height: 1.6;
+}
+
+.dataset-summary-strip {
+  padding: clamp(12px, 1.1dvh, 18px) clamp(14px, 1.1vw, 22px);
+  gap: clamp(10px, 0.9vw, 16px);
+}
+
+.dataset-summary-metrics small {
+  font-size: clamp(12px, 0.75vw, 16px);
+}
+
+.dataset-summary-metrics b {
+  font-size: clamp(18px, 1.15vw, 26px);
+}
+
+.dataset-video-head {
+  font-size: clamp(13px, 0.8vw, 17px);
+  min-height: clamp(24px, 2.2dvh, 32px);
+}
+
+.dataset-player-controls {
+  gap: clamp(8px, 0.75vw, 14px);
+  padding-top: 8px;
+}
+
+.dataset-frame-slider {
+  height: 8px;
+  accent-color: var(--color-primary);
+}
+
+.check-item {
+  font-size: clamp(14px, 0.84vw, 18px);
+  padding: clamp(8px, 0.8dvh, 14px) clamp(12px, 0.9vw, 18px);
+}
+
+/* --- 设置页 (/settings)：双栏均衡排版、消除超宽空白丝带、大号清晰表格与表单 --- */
+.hardware-settings-view {
+  gap: clamp(10px, 0.95dvh, 16px);
+}
+
+.hardware-settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 1.25dvh, 22px);
+}
+
+.hardware-settings-grid {
+  gap: clamp(12px, 1vw, 20px);
+}
+
+.settings-system-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: clamp(14px, 1.15vw, 22px);
+  align-items: start;
+}
+
+.settings-system-side {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 1.25dvh, 22px);
+  min-width: 0;
+}
+
+.settings-motion-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.85fr);
+  gap: clamp(14px, 1.15vw, 22px);
+  align-items: start;
+}
+
+.settings-teleop-params-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: clamp(14px, 1.15vw, 22px);
+  align-items: start;
+}
+
+.settings-vision-grid {
+  align-items: start;
+}
+
+.native-manual {
+  gap: clamp(10px, 0.95dvh, 16px);
+}
+
+.native-manual-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(14px, 1.1vw, 22px);
+  align-items: start;
+}
+
+.native-subsection {
+  gap: clamp(8px, 0.75dvh, 12px);
+  padding-top: clamp(10px, 0.9dvh, 14px);
+}
+
+.native-subsection > strong,
+.native-subsection > .ui-text-strong {
+  font-size: clamp(15px, 0.92vw, 20px);
+}
+
+.native-axis-table {
+  width: 100%;
+  font-size: clamp(14px, 0.84vw, 18px);
+}
+
+.native-axis-table th,
+.native-axis-table td {
+  padding: clamp(7px, 0.72dvh, 13px) clamp(10px, 0.85vw, 16px);
+}
+
+.native-axis-table th {
+  font-size: clamp(13px, 0.8vw, 17px);
+  background: var(--color-bg-muted);
+}
+
+.native-axis-table small {
+  font-size: 0.92em;
+  color: var(--color-text-secondary);
+}
+
+.native-param-table {
+  display: table;
+  width: 100%;
+  overflow: visible;
+}
+
+.native-param-input {
+  width: clamp(104px, 7.2vw, 160px);
+  height: clamp(34px, 3dvh, 44px);
+  padding: 0 clamp(8px, 0.65vw, 12px);
+  font-size: clamp(14px, 0.82vw, 18px);
+  border-radius: 6px;
+}
+
+.native-param-input.wide {
+  width: clamp(200px, 14vw, 310px);
+}
+
+.native-name-input {
+  width: clamp(230px, 16vw, 360px);
+}
+
+.native-window-select {
+  width: clamp(128px, 8.2vw, 176px);
+}
+
+.manual-step-select {
+  width: clamp(136px, 8.8vw, 190px);
+}
+
+.manual-speed-select {
+  width: clamp(132px, 8.4vw, 180px);
+}
+
+.manual-target-input {
+  width: clamp(108px, 6.8vw, 152px);
+}
+
+.manual-grip-input {
+  width: clamp(86px, 5.4vw, 124px);
+}
+
+.native-camera-preview {
+  max-height: clamp(280px, 38dvh, 620px);
+}
+
+.native-result,
+.native-fault-list {
+  font-size: clamp(14px, 0.82vw, 18px);
+  padding: clamp(6px, 0.6dvh, 10px) clamp(10px, 0.8vw, 14px);
+}
+
+/* 中窄屏下多列设置网格自然折叠为单列 */
+@media (max-width: 1440px) {
+  .settings-system-layout,
+  .settings-motion-top,
+  .settings-teleop-params-grid,
+  .native-manual-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1200px) {
+  .record-dataset-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .record-camera-layout {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .record-camera-layout {
+    grid-template-columns: 1fr;
+  }
+}

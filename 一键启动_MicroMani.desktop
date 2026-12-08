@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=一键启动 MicroMani 上位机
+Comment=一键启动双臂微纳操作平台（默认无硬件仿真模式）并自动打开 Web 界面
+Exec=/home/kj/Projects/micromani_station/start_station.sh
+Path=/home/kj/Projects/micromani_station
+Icon=/home/kj/Projects/micromani_station/web/dist/favicon.svg
+Terminal=true
+Categories=Science;Robotics;
+Actions=RealHardware;
+
+[Desktop Action RealHardware]
+Name=以真机模式启动（config/sides.yaml）
+Exec=/home/kj/Projects/micromani_station/start_station.sh --real

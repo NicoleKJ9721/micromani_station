@@ -852,8 +852,12 @@ const chooseDataset = (datasetId: string) => {
 
         <main className="dataset-inspector">
           {!selectedDataset || !selectedEpisode ? (
-            <section className="panel-surface">
-              <div className="empty">请选择数据集和 episode</div>
+            <section className="panel-surface dataset-empty-panel">
+              <div className="dataset-empty-state">
+                <Database size={42} className="dataset-empty-icon" />
+                <div className="empty">请选择数据集和 episode</div>
+                <UiText secondary>在「录制」页创建并保存数据片段后，左侧列表会自动显示数据集，可在此同步回放多路视频、双臂轨迹与六维力觉并做质检审核。</UiText>
+              </div>
             </section>
           ) : (
             <>

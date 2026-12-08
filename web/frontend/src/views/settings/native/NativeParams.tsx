@@ -172,7 +172,7 @@ export function NativeSnapshotsCard() {
         {error && <UiText secondary>读取失败：{error}</UiText>}
         {doc && !doc.overrides_enabled && <UiText secondary>overrides 未启用：网页改动不会保存。</UiText>}
         <UiSpace size={6} wrap>
-          <UiInput placeholder="快照名，如 插装任务-细调" value={name} style={{ width: 220 }} onChange={(e) => setName(e.target.value)} />
+          <UiInput className="native-name-input" placeholder="快照名，如 插装任务-细调" value={name} onChange={(e) => setName(e.target.value)} />
           <UiButton disabled={!name.trim()} loading={busy === 'save'}
             onClick={() => void act('save', `保存参数快照 ${name.trim()}`, () => nativePost('/api/settings/snapshots', { name: name.trim() }))}>保存当前参数为快照</UiButton>
         </UiSpace>

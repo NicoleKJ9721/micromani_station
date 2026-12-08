@@ -92,7 +92,7 @@ export function SettingsView() {
       </div>
 
       {activeTab === 'system' ? (
-        <section className="hardware-settings-page">
+        <section className="hardware-settings-page settings-system-layout">
           <div className="module-group" id="nodes">
             <div className="module-group-head">
               ROS 2 节点
@@ -100,16 +100,18 @@ export function SettingsView() {
             </div>
             <NativeNodesCard />
           </div>
-          <div className="module-group" id="snapshots">
-            <div className="module-group-head">
-              参数快照
-              <small>保存 / 加载 / 删除整套网页参数</small>
+          <div className="settings-system-side">
+            <div className="module-group" id="snapshots">
+              <div className="module-group-head">
+                参数快照
+                <small>保存 / 加载 / 删除整套网页参数</small>
+              </div>
+              <NativeSnapshotsCard />
             </div>
-            <NativeSnapshotsCard />
-          </div>
-          <div className="module-group" id="storage">
-            <div className="module-group-head">数据录制<small>数据集目录 · 帧率 · 编码</small></div>
-            <NativeParamsCard group="recording" />
+            <div className="module-group" id="storage">
+              <div className="module-group-head">数据录制<small>数据集目录 · 帧率 · 编码</small></div>
+              <NativeParamsCard group="recording" />
+            </div>
           </div>
         </section>
       ) : null}
@@ -158,19 +160,21 @@ export function SettingsView() {
 
       {activeTab === 'motion' ? (
         <section className="hardware-settings-page">
-          <div className="module-group" id="manual">
-            <div className="module-group-head">
-              手动控制
-              <small>点动 · 绝对定位 · 回零 · 工作原点 · 夹爪（门控在后端）</small>
+          <div className="settings-motion-top">
+            <div className="module-group" id="manual">
+              <div className="module-group-head">
+                手动控制
+                <small>点动 · 绝对定位 · 回零 · 工作原点 · 夹爪（门控在后端）</small>
+              </div>
+              <NativeManualPanel />
             </div>
-            <NativeManualPanel />
-          </div>
-          <div className="module-group" id="memory">
-            <div className="module-group-head">
-              动作记忆
-              <small>记录手动动作 · 按序回放</small>
+            <div className="module-group" id="memory">
+              <div className="module-group-head">
+                动作记忆
+                <small>记录手动动作 · 按序回放</small>
+              </div>
+              <NativeMemoryCard />
             </div>
-            <NativeMemoryCard />
           </div>
           <div className="module-group" id="motion-left">
             <div className="module-group-head">
@@ -205,19 +209,21 @@ export function SettingsView() {
             </div>
             <NativeTeleopCard />
           </div>
-          <div className="module-group" id="params-teleop">
-            <div className="module-group-head">
-              映射参数
-              <small>档位增益 · 死区 · 限速 · 滤波 · 夹爪开合映射</small>
+          <div className="settings-teleop-params-grid">
+            <div className="module-group" id="params-teleop">
+              <div className="module-group-head">
+                映射参数
+                <small>档位增益 · 死区 · 限速 · 滤波 · 夹爪开合映射</small>
+              </div>
+              <NativeParamsCard group="teleop" />
             </div>
-            <NativeParamsCard group="teleop" />
-          </div>
-          <div className="module-group" id="params-gripper">
-            <div className="module-group-head">
-              夹爪驱动参数
-              <small>PGEA 温度降额 · 看门狗</small>
+            <div className="module-group" id="params-gripper">
+              <div className="module-group-head">
+                夹爪驱动参数
+                <small>PGEA 温度降额 · 看门狗</small>
+              </div>
+              <NativeParamsCard group="gripper" />
             </div>
-            <NativeParamsCard group="gripper" />
           </div>
         </section>
       ) : null}
@@ -230,7 +236,7 @@ export function SettingsView() {
               <small>camera_node 状态 · 预览 · UVC 控件（曝光 / 增益 / 白平衡…）</small>
             </div>
             {cameraKeys.length === 0 && <UiText secondary>sides.yaml 里没有接入的相机。</UiText>}
-            <div className="hardware-settings-grid">
+            <div className="hardware-settings-grid settings-vision-grid">
               {cameraKeys.map((key) => (
                 <div key={key} id={`camera-${key === 'wrist_left' ? 'left' : key === 'wrist_right' ? 'right' : key}`}>
                   <NativeCameraCard camKey={key} />

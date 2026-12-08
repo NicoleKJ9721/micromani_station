@@ -88,7 +88,7 @@ export function NativeForceCard({ hw }: { hw: HwSide }) {
         </div>
         <UiSpace size={6} wrap>
           <UiButton loading={busy === 'tare'} onClick={() => post('tare', `${HW_CN[hw]} 力传感器去皮`, `/api/force/${hw}/tare`)}>去皮</UiButton>
-          <UiSelect value={seconds} onChange={setSeconds} style={{ width: 100 }} options={[2, 5, 10, 30].map((v) => ({ value: v, label: `最近 ${v} s` }))} />
+          <UiSelect className="native-window-select" value={seconds} onChange={setSeconds} options={[2, 5, 10, 30].map((v) => ({ value: v, label: `最近 ${v} s` }))} />
           <UiButton onClick={() => void loadStats()}>统计</UiButton>
           <a className="ui-btn ui-btn-default" href={`${nativeBase}/api/force/${hw}/export.csv?seconds=30`} download>导出最近 30 s CSV</a>
         </UiSpace>

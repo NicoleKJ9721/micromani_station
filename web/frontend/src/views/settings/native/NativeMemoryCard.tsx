@@ -64,7 +64,7 @@ export function NativeMemoryCard() {
           </UiSpace>
         ) : (
           <UiSpace size={6} wrap>
-            <UiInput placeholder="动作名称，如“对准插孔”" value={name} style={{ width: 220 }} onChange={(e) => setName(e.target.value)} />
+            <UiInput className="native-name-input" placeholder="动作名称，如“对准插孔”" value={name} onChange={(e) => setName(e.target.value)} />
             <UiButton disabled={!name.trim()} loading={busy === 'start'} onClick={() => act('start', '开始记录动作', '/api/memory/record/start', { name: name.trim() })}>开始记录</UiButton>
           </UiSpace>
         )}

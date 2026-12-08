@@ -4,8 +4,8 @@
  * 先看：CameraPreviewProps → CameraPreview。
  * 全局阅读顺序与关联文件：docs/CODE_READING_GUIDE.md；逐文件目录：docs/SOURCE_INDEX.md。
  */
-import { useEffect } from 'react'
-import { Camera, Clock3 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Camera, Clock3, Maximize2, Minimize2 } from 'lucide-react'
 import { useLiveCameraSnapshot } from '../hooks/useLiveCameraSnapshot'
 import type { CameraTelemetry } from '../types'
 import { LiveStreamImage } from './LiveStreamImage'
@@ -18,6 +18,8 @@ interface CameraPreviewProps {
   showGrid?: boolean
   showReticle?: boolean
   resolution?: string
+  streamWidth?: number
+  allowFullscreen?: boolean
   onClick?: () => void
   onPreviewHealthChange?: (health: CameraTelemetry['health']) => void
 }
@@ -35,11 +37,29 @@ export function CameraPreview({
   showGrid,
   showReticle,
   resolution,
+  streamWidth,
+  allowFullscreen,
   onClick,
   onPreviewHealthChange,
 }: CameraPreviewProps) {
+  const frameRef = useRef<HTMLDivElement>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+  useEffect(() => {
+    if (!allowFullscreen) return
+    const onChange = () => setFullscreen(document.fullscreenElement !== null && document.fullscreenElement === frameRef.current)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [allowFullscreen])
+
   const skewState = Math.abs(camera.timestampSkewMs) > 16 ? 'warn' : 'ok'
-  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(camera.key, camera.health, compact ? 480 : 960)
+  const requestedWidth = fullscreen
+    ? (camera.key === 'microscope' ? 1920 : 960)
+    : (streamWidth ?? (compact ? 480 : 960))
+  const { liveImageEnabled, previewHealth, snapshotUrl, handleLoad, handleError } = useLiveCameraSnapshot(
+    camera.key,
+    camera.health,
+    requestedWidth,
+  )
   const gridVisible = showGrid ?? camera.key === 'global'
   const reticleVisible = showReticle ?? camera.key === 'global'
   const displayResolution = resolution ?? cameraResolution[camera.key]
@@ -60,7 +80,10 @@ export function CameraPreview({
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
     >
-      <div className={`camera-frame camera-frame-${camera.key} ${liveImageEnabled && snapshotUrl ? 'camera-frame-live' : ''}`}>
+      <div
+        ref={frameRef}
+        className={`camera-frame camera-frame-${camera.key} ${liveImageEnabled && snapshotUrl ? 'camera-frame-live' : ''}`}
+      >
         {liveImageEnabled && snapshotUrl && (
           <LiveStreamImage
             className="camera-image"
@@ -83,6 +106,20 @@ export function CameraPreview({
           <Camera size={16} />
           {camera.label}
         </div>
+        {allowFullscreen && document.fullscreenEnabled && (
+          <button
+            type="button"
+            className="camera-fullscreen-btn"
+            aria-label={fullscreen ? `退出${camera.label}全屏` : `全屏查看${camera.label}`}
+            title={fullscreen ? '退出全屏' : '全屏预览'}
+            onClick={(event) => {
+              event.stopPropagation()
+              void (document.fullscreenElement ? document.exitFullscreen() : frameRef.current?.requestFullscreen())?.catch(() => {})
+            }}
+          >
+            {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        )}
       </div>
       <div className="camera-meta">
         <div className="camera-meta-grid">

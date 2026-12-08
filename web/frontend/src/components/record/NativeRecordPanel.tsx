@@ -88,13 +88,13 @@ export default function NativeRecordPanel() {
       <div className="native-manual native-record">
         <div className="native-subsection">
           <strong>数据集</strong>
-          <UiSpace size={6} wrap>
-            <UiInput aria-label="数据集名" placeholder="数据集名（字母、数字、_ -）" value={name} style={{ width: 200 }} disabled={!canSwitch}
+          <div className="record-dataset-bar">
+            <UiInput aria-label="数据集名" placeholder="数据集名（字母、数字、_ -）" value={name} disabled={!canSwitch}
               onChange={(e) => { setTouched(true); setName(e.target.value) }} />
-            <UiInput aria-label="任务描述" placeholder="任务描述（写入每条 episode 的 task）" value={task} style={{ width: 320 }} disabled={!canSwitch}
+            <UiInput aria-label="任务描述" placeholder="任务描述（写入每条 episode 的 task）" value={task} disabled={!canSwitch}
               onChange={(e) => { setTouched(true); setTask(e.target.value) }} />
             <UiButton disabled={!canSwitch || !name.trim() || !changed} loading={busy === 'dataset'} onClick={() => void setDataset()}>切换 / 新建数据集</UiButton>
-          </UiSpace>
+          </div>
           <UiText secondary>
             {r ? `${writerReady ? '已打开' : '未打开'} ${curName || '（无）'} · 已存 ${num(r.saved_episodes)} 条 / ${num(r.total_frames)} 帧${r.dataset_root ? ` · ${String(r.dataset_root)}` : ''}` : '录制节点无数据'}
           </UiText>
@@ -107,7 +107,7 @@ export default function NativeRecordPanel() {
           })}
         </div>
 
-        <UiSpace size={6} wrap>
+        <UiSpace className="record-action-bar" size={10} wrap>
           {step && (
             <span title={step.disabled}>
               <UiButton variant={step.tone === 'primary' ? 'primary' : undefined} danger={step.tone === 'danger'} data-record-action="advance"

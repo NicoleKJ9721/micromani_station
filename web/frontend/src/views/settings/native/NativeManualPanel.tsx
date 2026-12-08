@@ -106,9 +106,9 @@ export function NativeManualPanel() {
           <UiText secondary>对应 {hw === 'hw_left' ? '硬件左臂' : '硬件右臂'} · MC600 {arm?.mc600_port ?? ''}</UiText>
           <UiSegmented value={speedMode} onChange={setSpeedMode}
             options={[{ label: '细', value: 'fine' }, { label: '中', value: 'medium' }, { label: '粗', value: 'coarse' }]} />
-          <UiSelect value={stepUm} onChange={setStepUm} style={{ width: 110 }}
+          <UiSelect className="manual-step-select" value={stepUm} onChange={setStepUm}
             options={STEP_UM.map((v) => ({ value: v, label: `平移 ${v} µm` }))} />
-          <UiSelect value={stepDeg} onChange={setStepDeg} style={{ width: 110 }}
+          <UiSelect className="manual-step-select" value={stepDeg} onChange={setStepDeg}
             options={STEP_DEG.map((v) => ({ value: v, label: `转角 ${v}°` }))} />
           <UiButton danger loading={busy === 'stop'} onClick={() => post('stop', '停止滑台', `/api/arm/${hw}/stop`)}>停止滑台</UiButton>
         </UiSpace>
@@ -136,7 +136,7 @@ export function NativeManualPanel() {
                   </td>
                   <td>
                     <UiSpace size={4}>
-                      <UiNumber aria-label={`${name} 目标`} value={targets[i] ?? null} step={i < 3 ? 1 : 0.01} style={{ width: 96 }}
+                      <UiNumber className="manual-target-input" aria-label={`${name} 目标`} value={targets[i] ?? null} step={i < 3 ? 1 : 0.01}
                         invalid={outOfLimit(i)} title={outOfLimit(i) ? '超出软限位' : undefined}
                         onChange={(v) => setTargets({ ...targets, [i]: v })} />
                       <UiButton disabled={!enabled || !armed || targets[i] == null || outOfLimit(i)} loading={busy === `goto-${i}`} onClick={() => goto(i)}>定位</UiButton>
@@ -163,49 +163,51 @@ export function NativeManualPanel() {
           <UiText secondary>机械回零会找原点开关，可能走较长距离；日常回位用下面的“回工作原点”。</UiText>
         </UiSpace>
 
-        <div className="native-subsection">
-          <UiText strong>工作原点</UiText>
-          <UiText secondary>
-            当前：{origin?.current ? origin.current.map((v, i) => ui(i, fromNative(i, v))).join(' · ') : '未记录'}
-            {origin?.previous ? '（可恢复上一个）' : ''}
-          </UiText>
-          <UiSpace size={6} wrap>
-            <UiButton loading={busy === 'o-record'} onClick={async () => { await post('o-record', '记录工作原点', `/api/origin/${hw}/record`); void refreshOrigins() }}>记录当前位置</UiButton>
-            <UiSelect value={originScale} onChange={setOriginScale} style={{ width: 120 }}
-              options={[0.1, 0.25, 0.5, 1].map((v) => ({ value: v, label: `速度 ×${v}` }))} />
-            <UiButton variant="primary" disabled={!armed || !origin?.current} loading={busy === 'o-goto'}
-              onClick={() => {
-                const far = origin?.current?.some((v, i) => Math.abs(fromNative(i, v) - (joints[offset + i] ?? 0)) > LARGE_MOVE[i])
-                if (far && !window.confirm('当前位置离工作原点超过 1 mm / 5°，确认回工作原点？')) return
-                void post('o-goto', '回工作原点', `/api/origin/${hw}/goto`, { speed_scale: originScale })
-              }}>回工作原点</UiButton>
-            <UiButton disabled={!origin?.previous} onClick={async () => { await post('o-restore', '恢复上一个工作原点', `/api/origin/${hw}/restore`); void refreshOrigins() }}>恢复上一个</UiButton>
-            <UiButton disabled={!origin?.current} onClick={async () => { await post('o-clear', '清除工作原点', `/api/origin/${hw}/clear`); void refreshOrigins() }}>清除</UiButton>
-          </UiSpace>
-        </div>
+        <div className="native-manual-bottom-grid">
+          <div className="native-subsection">
+            <UiText strong>工作原点</UiText>
+            <UiText secondary>
+              当前：{origin?.current ? origin.current.map((v, i) => ui(i, fromNative(i, v))).join(' · ') : '未记录'}
+              {origin?.previous ? '（可恢复上一个）' : ''}
+            </UiText>
+            <UiSpace size={8} wrap>
+              <UiButton loading={busy === 'o-record'} onClick={async () => { await post('o-record', '记录工作原点', `/api/origin/${hw}/record`); void refreshOrigins() }}>记录当前位置</UiButton>
+              <UiSelect className="manual-speed-select" value={originScale} onChange={setOriginScale}
+                options={[0.1, 0.25, 0.5, 1].map((v) => ({ value: v, label: `速度 ×${v}` }))} />
+              <UiButton variant="primary" disabled={!armed || !origin?.current} loading={busy === 'o-goto'}
+                onClick={() => {
+                  const far = origin?.current?.some((v, i) => Math.abs(fromNative(i, v) - (joints[offset + i] ?? 0)) > LARGE_MOVE[i])
+                  if (far && !window.confirm('当前位置离工作原点超过 1 mm / 5°，确认回工作原点？')) return
+                  void post('o-goto', '回工作原点', `/api/origin/${hw}/goto`, { speed_scale: originScale })
+                }}>回工作原点</UiButton>
+              <UiButton disabled={!origin?.previous} onClick={async () => { await post('o-restore', '恢复上一个工作原点', `/api/origin/${hw}/restore`); void refreshOrigins() }}>恢复上一个</UiButton>
+              <UiButton disabled={!origin?.current} onClick={async () => { await post('o-clear', '清除工作原点', `/api/origin/${hw}/clear`); void refreshOrigins() }}>清除</UiButton>
+            </UiSpace>
+          </div>
 
-        <div className="native-subsection">
-          <UiText strong>夹爪（PGEA-2-10）</UiText>
-          <UiSpace size={6} wrap>
-            <UiTag tone={grip.state === 'ok' ? 'success' : grip.state === 'error' ? 'error' : grip.state === 'warn' ? 'warning' : 'muted'}>{grip.value}</UiTag>
-            <UiText secondary>{grip.detail}</UiText>
-          </UiSpace>
-          <UiSpace size={6} wrap>
-            <UiText>目标开口</UiText>
-            <UiNumber aria-label="目标开口 mm" value={gripTarget} min={0} max={10} step={0.1} style={{ width: 80 }} onChange={setGripTarget} />
-            <UiText>mm · 力</UiText>
-            <UiNumber aria-label="夹持力 %" value={gripForce} min={20} max={100} step={5} style={{ width: 70 }} onChange={setGripForce} />
-            <UiText>%（20 %≈0.8 N，100 %≈2 N）</UiText>
-            <UiButton variant="primary" disabled={gripTarget === null} loading={busy === 'g-move'}
-              onClick={() => post('g-move', '夹爪开合', `/api/gripper/${hw}/move`, { opening_mm: gripTarget, force_pct: gripForce ?? 20, speed_pct: 50 })}>移动</UiButton>
-            <UiButton onClick={() => post('g-open', '夹爪全开', `/api/gripper/${hw}/move`, { opening_mm: 10, force_pct: 20, speed_pct: 50 })}>全开</UiButton>
-          </UiSpace>
-          <UiSpace size={6} wrap>
-            <UiButton loading={busy === 'g-init'} onClick={() => post('g-init', '夹爪初始化', `/api/gripper/${hw}/initialize`)}>初始化</UiButton>
-            <UiButton onClick={() => post('g-enable', '夹爪使能', `/api/gripper/${hw}/enable`)}>使能</UiButton>
-            <UiButton onClick={() => post('g-disable', '夹爪断使能', `/api/gripper/${hw}/disable`)}>断使能（锁存）</UiButton>
-            <UiButton onClick={() => post('g-clear', '夹爪清错', `/api/gripper/${hw}/clear_error`)}>清除错误</UiButton>
-          </UiSpace>
+          <div className="native-subsection">
+            <UiText strong>夹爪（PGEA-2-10）</UiText>
+            <UiSpace size={8} wrap>
+              <UiTag tone={grip.state === 'ok' ? 'success' : grip.state === 'error' ? 'error' : grip.state === 'warn' ? 'warning' : 'muted'}>{grip.value}</UiTag>
+              <UiText secondary>{grip.detail}</UiText>
+            </UiSpace>
+            <UiSpace size={8} wrap>
+              <UiText>目标开口</UiText>
+              <UiNumber className="manual-grip-input" aria-label="目标开口 mm" value={gripTarget} min={0} max={10} step={0.1} onChange={setGripTarget} />
+              <UiText>mm · 力</UiText>
+              <UiNumber className="manual-grip-input" aria-label="夹持力 %" value={gripForce} min={20} max={100} step={5} onChange={setGripForce} />
+              <UiText>%（20 %≈0.8 N，100 %≈2 N）</UiText>
+              <UiButton variant="primary" disabled={gripTarget === null} loading={busy === 'g-move'}
+                onClick={() => post('g-move', '夹爪开合', `/api/gripper/${hw}/move`, { opening_mm: gripTarget, force_pct: gripForce ?? 20, speed_pct: 50 })}>移动</UiButton>
+              <UiButton onClick={() => post('g-open', '夹爪全开', `/api/gripper/${hw}/move`, { opening_mm: 10, force_pct: 20, speed_pct: 50 })}>全开</UiButton>
+            </UiSpace>
+            <UiSpace size={8} wrap>
+              <UiButton loading={busy === 'g-init'} onClick={() => post('g-init', '夹爪初始化', `/api/gripper/${hw}/initialize`)}>初始化</UiButton>
+              <UiButton onClick={() => post('g-enable', '夹爪使能', `/api/gripper/${hw}/enable`)}>使能</UiButton>
+              <UiButton onClick={() => post('g-disable', '夹爪断使能', `/api/gripper/${hw}/disable`)}>断使能（锁存）</UiButton>
+              <UiButton onClick={() => post('g-clear', '夹爪清错', `/api/gripper/${hw}/clear_error`)}>清除错误</UiButton>
+            </UiSpace>
+          </div>
         </div>
         {last && <div className={`native-result ${last.success ? 'ok' : 'fail'}`} role="status">{last.success ? '✓' : '✗'} {last.message}</div>}
       </div>

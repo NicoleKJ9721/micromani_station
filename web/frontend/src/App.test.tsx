@@ -113,6 +113,20 @@ describe('AppStation M0 frontend', () => {
     expect(window.location.hash).toBe('#camera-left')
   })
 
+  it('renders all four camera previews (microscope, global, left/right wrist) on the main dashboard', async () => {
+    await renderApp()
+
+    const globalPanel = document.querySelector<HTMLElement>('.global-hardware-panel')
+    expect(globalPanel).toBeTruthy()
+    expect(globalPanel!.querySelector('.camera-preview-microscope')).toBeTruthy()
+    expect(globalPanel!.querySelector('.camera-preview-global')).toBeTruthy()
+    expect(document.querySelector('.arm-hardware-panel .camera-preview-wrist_left')).toBeTruthy()
+    expect(document.querySelector('.arm-hardware-panel .camera-preview-wrist_right')).toBeTruthy()
+
+    fireEvent.click(globalPanel!.querySelector<HTMLElement>('.camera-preview-microscope')!)
+    expect(window.location.hash).toBe('#camera-microscope')
+  })
+
   it('coalesces backend telemetry before committing UI frame and chart history updates', async () => {
     vi.useFakeTimers()
 
